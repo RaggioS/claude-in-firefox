@@ -79,13 +79,16 @@ export function launchFirefox(file) {
   else execFileSync('sh', ['-c', `nohup firefox ${file ? q(file) : ''} >/dev/null 2>&1 &`]);
 }
 
+const ver = (name) => /-(\d+\.\d+\.\d+)\.xpi$/.exec(name)?.[1] ?? null;
+
 // The signed extension shipped with this plugin (npm run sign writes it to dist/), or null.
 export function packagedXpi() {
   const dir = fileURLToPath(new URL('../dist/', import.meta.url));
   let names = [];
   try { names = fs.readdirSync(dir).filter((n) => n.endsWith('.xpi')); } catch { return null; }
-  const pick = names.find((n) => n.includes(`-${VERSION}.xpi`)) ?? names.sort().at(-1);
-  return pick ? { file: path.join(dir, pick), version: /-(\d+\.\d+\.\d+)\.xpi$/.exec(pick)?.[1] ?? VERSION } : null;
+  const pick = names.find((n) => n.includes(`-${VERSION}.xpi`))
+    ?? names.reduce((best, n) => (!best || newer(ver(n), ver(best)) ? n : best), null);
+  return pick ? { file: path.join(dir, pick), version: ver(pick) ?? VERSION } : null;
 }
 
 export { VERSION, newer };

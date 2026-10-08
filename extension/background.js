@@ -130,6 +130,18 @@ function stashChunk(sid, { key, index, data } = {}) {
 }
 
 // Takes the stashed files of a file_upload call (each one only once).
+function dropStash(sid, lists) {
+  const st = stash.get(sid);
+  if (!st) return;
+  for (const list of lists) for (const f of Array.isArray(list) ? list : []) {
+    const parts = st.files.get(f?.key);
+    if (!parts) continue;
+    st.size -= parts.reduce((n, p) => n + (p?.length ?? 0), 0);
+    st.files.delete(f.key);
+  }
+  if (!st.files.size) stash.delete(sid);
+}
+
 function takeFiles(sid, list) {
   const st = stash.get(sid);
   const out = [];
@@ -137,6 +149,7 @@ function takeFiles(sid, list) {
     const parts = st?.files.get(f.key);
     if (!parts || parts.length !== f.chunks || parts.includes(undefined)) throw new Error('The file data did not arrive. Try the upload again.');
     st.files.delete(f.key);
+    st.size -= parts.reduce((n, p) => n + p.length, 0);
     out.push({ name: String(f.name).slice(0, 200), type: String(f.type).slice(0, 100), size: Number(f.size) || 0, b64: parts.join('') });
   }
   if (st && !st.files.size) stash.delete(sid);
@@ -241,7 +254,7 @@ browser.tabs.onRemoved.addListener((tabId) => {
   network.delete(tabId);
   topHost.delete(tabId);
   consoleTabs.delete(tabId);
-  for (const m of [commitSeq, navStart, actAt, attentionUrl]) m.delete(tabId);
+  for (const m of [commitSeq, navStart, actAt, attentionUrl, earlyGen]) m.delete(tabId);
   dropEarlyHooks(tabId);
 });
 
@@ -292,10 +305,12 @@ function answerLoads(tabId) {
 // during those few ms gets the hooks too; they only dismiss (never accept) its load-time dialogs, and the
 // commit handler below closes the window there. Console capture is never part of the registration.
 const earlyHooks = new Map(); // tabId -> { reg, url, timer }
+const earlyGen = new Map(); // tabId -> generation: a registration that resolves after a newer request is dropped
 async function onTopRequest(d) {
   if (d.tabId < 0 || !sessionOfTab(d.tabId)[1]) return {};
   dropEarlyHooks(d.tabId);
   if (!/^https?:/i.test(d.url) || CifPolicy.check(d.url, denyList) || !answerLoads(d.tabId)) return {};
+  const gen = earlyGen.get(d.tabId);
   const u = new URL(d.url);
   u.hash = '';
   // Match patterns have no port and treat * as a wildcard: both only widen the match, never narrow it.
@@ -305,13 +320,15 @@ async function onTopRequest(d) {
       matches: [pattern], runAt: 'document_start', allFrames: false,
       js: [{ file: 'content/page-hooks.js' }, { code: 'globalThis.__cifHooks.open(false, null, 30000);' }],
     });
-    const timer = setTimeout(() => dropEarlyHooks(d.tabId), 30000);
+    if (earlyGen.get(d.tabId) !== gen) { reg.unregister().catch(() => {}); return {}; }
+    const timer = setTimeout(() => { if (earlyHooks.get(d.tabId)?.reg === reg) dropEarlyHooks(d.tabId); }, 30000);
     earlyHooks.set(d.tabId, { reg, url: u.href, timer });
   } catch {}
   return {};
 }
 
 function dropEarlyHooks(tabId) {
+  earlyGen.set(tabId, (earlyGen.get(tabId) ?? 0) + 1); // also voids a registration still in progress
   const e = earlyHooks.get(tabId);
   if (!e) return;
   earlyHooks.delete(tabId);
@@ -903,10 +920,12 @@ function cleanHeaders(hs) {
 // Secret-looking query parameters (OAuth codes, tokens, signatures) keep their name, not their value.
 // Whole words for short names (sig, key, code...), substrings for unambiguous ones; erring on redaction.
 const SECRET_PARAM = /(^|[-_.])(sig|key|code|pass|pwd|sid|state|otp)([-_.]|$)|token|secret|passw|session|auth|ticket|jwt|nonce|assertion|verifier|credential|signature|apikey|x-amz-|x-goog-/i;
+// camelCase names are split first, so privateKey and otpCode match like private_key and otp_code.
+const secretParam = (name) => SECRET_PARAM.test(name.replace(/([a-z0-9])([A-Z])/g, '$1_$2'));
 function redactUrl(url) {
   try {
     const u = new URL(url);
-    for (const k of [...u.searchParams.keys()]) if (SECRET_PARAM.test(k)) u.searchParams.set(k, 'REDACTED');
+    for (const k of [...u.searchParams.keys()]) if (secretParam(k)) u.searchParams.set(k, 'REDACTED');
     if (/token|code|key|secret/i.test(u.hash)) u.hash = '#REDACTED';
     return u.href;
   } catch { return url; }
@@ -1417,7 +1436,12 @@ async function runTool(ctx, name, input, host = {}) {
   ctx.s.busy = (ctx.s.busy ?? 0) + 1;
   let r;
   try { r = await runOne(ctx, name, input, { host }); }
-  finally { ctx.s.busy--; ctx.s.lastEnd = Date.now(); }
+  finally {
+    ctx.s.busy--;
+    ctx.s.lastEnd = Date.now();
+    // Files of a call that failed (or of batch items after a failing one) are never taken: drop them.
+    dropStash(sid, [host.files, ...(Array.isArray(host.items) ? host.items.map((i) => i?.files) : [])]);
+  }
   if (r.content) return r;
   const content = [textBlock(r.text)];
   if (r.context !== 'none') content.push(textBlock(await tabContext(ctx.s, r.context === 'executed' ? ctx.tabId : null)));

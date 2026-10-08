@@ -62,3 +62,10 @@ test('repl rewrite: plain code untouched, top-level await wrapped with last expr
   assert.equal(await (0, eval)(replCode('await Promise.resolve(1); let x = 1')), undefined);
   assert.equal(replCode('this is not js ('), 'this is not js (');
 });
+
+test('versions: package, extension and plugin manifests agree', () => {
+  const read = (p) => JSON.parse(fs.readFileSync(new URL(`../../${p}`, import.meta.url), 'utf8')).version;
+  const v = read('package.json');
+  assert.equal(read('extension/manifest.json'), v);
+  assert.equal(read('.claude-plugin/plugin.json'), v);
+});

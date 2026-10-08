@@ -20,8 +20,12 @@ async function recordable(rec, tabId) {
   if (!tab || !/^(https?|data):/i.test(tab.url) || CifPolicy.check(tab.url, denyList)) return null;
   if (attentionUrl.get(tabId) === tab.url) return null;
   if ((await blockedFrames(tabId)).out.size) return null;
-  const kind = await agent({ sid: rec.sid, s: rec.s }, tabId, 'attention').catch(() => 'unknown');
-  return kind ? null : tab;
+  // Every frame: embedded sign-in or checkout forms count too. Any failure fails closed.
+  const frames = (await browser.webNavigation.getAllFrames({ tabId }).catch(() => null)) ?? [];
+  if (!frames.length) return null;
+  const ctx = { sid: rec.sid, s: rec.s };
+  const kinds = await Promise.all(frames.map((f) => agent(ctx, tabId, 'attention', [], { frameId: f.frameId }).catch(() => 'unknown')));
+  return kinds.some(Boolean) ? null : tab;
 }
 
 // Checked before and after the capture; a commit in between (e.g. a redirect to a blocked site that
