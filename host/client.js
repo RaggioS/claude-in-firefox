@@ -1,0 +1,61 @@
+// MCP-side connection to a profile's native host socket. Connects lazily, reconnects on next call.
+import net from 'node:net';
+import { encodeLine, lineDecoder } from './framing.js';
+import { listProfiles, socketPath } from './paths.js';
+
+export class BrowserClient {
+  constructor() {
+    this.socket = null;
+    this.pending = new Map(); // id -> { resolve, reject, timer }
+    this.nextId = 1;
+    this.profileId = null; // pinned by select_browser; otherwise the most recently started profile
+  }
+
+  async connect() {
+    if (this.socket) return;
+    const profiles = listProfiles();
+    const target = this.profileId ?? profiles[0]?.profileId;
+    if (!target) {
+      throw new Error('Firefox is not connected. Make sure Firefox is running with the Claude in Firefox extension enabled (run `cif doctor` to check the setup).');
+    }
+    const socket = net.connect(socketPath(target));
+    await new Promise((resolve, reject) => {
+      socket.once('connect', resolve);
+      socket.once('error', (e) => reject(new Error(`Cannot reach Firefox (${e.code}). Is Firefox running with the extension enabled?`)));
+    });
+    socket.setEncoding('utf8');
+    socket.on('data', lineDecoder((msg) => this.onMessage(msg)));
+    socket.on('error', () => {});
+    socket.on('close', () => {
+      this.socket = null;
+      for (const p of this.pending.values()) { clearTimeout(p.timer); p.reject(new Error('Firefox disconnected (browser closed or extension reloaded).')); }
+      this.pending.clear();
+    });
+    this.socket = socket;
+  }
+
+  onMessage(msg) {
+    if (msg.type !== 'response') return;
+    const p = this.pending.get(msg.id);
+    if (!p) return;
+    this.pending.delete(msg.id);
+    clearTimeout(p.timer);
+    if (msg.error) p.reject(new Error(msg.error));
+    else p.resolve(msg.result);
+  }
+
+  async request(method, params, timeoutMs = 45000) {
+    await this.connect();
+    const id = this.nextId++;
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.pending.delete(id);
+        reject(new Error(`Timed out after ${timeoutMs / 1000}s waiting for Firefox. The page may be blocked by a dialog (alert/confirm) or still loading.`));
+      }, timeoutMs);
+      this.pending.set(id, { resolve, reject, timer });
+      this.socket.write(encodeLine({ id, method, params }));
+    });
+  }
+
+  close() { this.socket?.destroy(); }
+}
