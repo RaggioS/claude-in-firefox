@@ -121,9 +121,10 @@ if (!globalThis.__cifHooks) {
   // extension shuts down, they would make every timer call of the page throw.
   const timers = new Map(); // timer id -> done
   let timerHooks = null; // [name, original, ours] while an action runs
+  let since = 0; // start of the current action
   const hookTimers = () => {
+    since = Date.now();
     if (timerHooks) return;
-    const since = Date.now();
     const orig = { setTimeout: page.setTimeout, clearTimeout: page.clearTimeout, clearInterval: page.clearInterval };
     const opts = { allowCrossOriginArguments: true }; // arguments are only passed on
     const clear = (name) => function (id) {
@@ -159,6 +160,15 @@ if (!globalThis.__cifHooks) {
     timers.clear();
   };
 
+  // The user's own click or key press: they are using this tab, so it stays theirs at session end. Listening
+  // from here, installed at commit before page scripts, the page cannot stop the event before it is seen.
+  const onInput = (e) => {
+    if (!e.isTrusted) return;
+    for (const t of ['pointerdown', 'keydown']) window.removeEventListener(t, onInput, true);
+    browser.runtime.sendMessage({ type: 'seen' }).catch(() => {});
+  };
+  for (const t of ['pointerdown', 'keydown']) window.addEventListener(t, onInput, true);
+
   globalThis.__cifHooks = {
     enableConsole,
     consoleOn: () => consoleOn,
@@ -173,6 +183,7 @@ if (!globalThis.__cifHooks) {
     uninstall() {
       policy = { active: false, accept: false, text: null, until: 0 };
       unhookTimers();
+      for (const t of ['pointerdown', 'keydown']) window.removeEventListener(t, onInput, true);
       consoleOn = false;
       for (const { obj, name, orig, mine } of installed) if (obj[name] === mine) obj[name] = orig;
       window.removeEventListener('error', onError);

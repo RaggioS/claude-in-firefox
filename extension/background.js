@@ -18,6 +18,7 @@ const INTERNAL = "Can't interact with browser-internal or unparseable URLs. Navi
 const NUDGE = '<system-reminder>You used a single tool call this turn. Prefer browser_batch to execute multiple actions in one call — it is significantly faster. Batch your next sequence of clicks, types, navigations, and screenshots together.</system-reminder>';
 const CLEANUP = 'Tabs in this group were opened for this task and are yours to clean up: close each with tabs_close_mcp once you no longer need it and before finishing, unless the user asked to see it or wants it kept open. When this Claude Code session ends, Firefox closes the tabs the user never opened: to leave one for the user, tell them to open it.';
 const A11Y = ['content/a11y.js'];
+const ACTING_TOOLS = new Set(['computer', 'navigate', 'javascript_tool', 'form_input', 'file_upload', 'upload_image']);
 const INPUT = ['content/a11y.js', 'content/input.js'];
 
 let port = null;
@@ -74,13 +75,13 @@ async function init() {
   await browser.storage.local.set({ ...profile, denyList });
   // Sessions do not outlive a restart, but Firefox restores tab groups: groups Claude made before go back to
   // the user as ordinary tabs (a group the user named "Claude" is left alone).
-  const ours = new Set(s.groups ?? []);
-  for (const g of await browser.tabGroups.query({ title: 'Claude', color: 'orange' }).catch(() => [])) {
-    if (!ours.has(g.id)) continue;
+  // Groups restored later (session restore can run after this) are caught by tabs.onUpdated.
+  for (const id of s.groups ?? []) leftoverGroups.add(id);
+  for (const g of await browser.tabGroups.query({}).catch(() => [])) {
+    if (!leftoverGroups.has(g.id)) continue;
     const tabs = await browser.tabs.query({ groupId: g.id }).catch(() => []);
     if (tabs.length) browser.tabs.ungroup(tabs.map((t) => t.id)).catch(() => {});
   }
-  await browser.storage.local.set({ groups: [] });
   browser.storage.onChanged.addListener((c) => {
     if (c.denyList) denyList = c.denyList.newValue ?? [];
     if (c.label) { profile.label = c.label.newValue || 'Firefox'; port?.postMessage({ type: 'label', label: profile.label }); }
@@ -362,11 +363,12 @@ browser.tabs.onActivated.addListener(({ tabId, previousTabId, windowId }) => {
   const [, s] = sessionOfTab(tabId);
   if (!s) return;
   if (justOpened(s, tabId)) keepUserTab(s, tabId, previousTabId);
-  else s.seen.add(tabId);
+  else if (Date.now() - openingAt >= 1000) s.seen.add(tabId); // not Firefox selecting it in a window Claude opens
 });
 
 // The user pins a Claude tab or takes it out of the group: it is theirs now.
 browser.tabs.onUpdated.addListener((tabId, change) => {
+  if (leftoverGroups.has(change.groupId)) { browser.tabs.ungroup([tabId]).catch(() => {}); return; }
   if (change.pinned === undefined && change.groupId !== -1) return;
   const [, s] = sessionOfTab(tabId);
   if (s && !justOpened(s, tabId)) s.seen.add(tabId);
@@ -493,7 +495,7 @@ const shortPath = (p) => String(p ?? '').replace(/^\/(Users|home)\/[^/]+\//, '~/
 const POPUP_URL = browser.runtime.getURL('popup.html');
 
 browser.runtime.onMessage.addListener((msg, sender) => {
-  // The user clicked or typed in a session tab (trusted input, seen by the indicator script).
+  // The user clicked or typed in a session tab (trusted input, seen by the page hooks).
   if (msg?.type === 'seen' && sender.tab) { sessionOfTab(sender.tab.id)[1]?.seen.add(sender.tab.id); return; }
   if (msg?.type === 'stop' && sender.tab) {
     if (sessionOfTab(sender.tab.id)[0]) stopAll();
@@ -542,10 +544,20 @@ async function closeHooks(tabId) {
 async function newGroup(windowId, tabId) {
   const g = await browser.tabs.group({ tabIds: [tabId], createProperties: { windowId } });
   await browser.tabGroups.update(g, { title: 'Claude', color: 'orange' });
-  const { groups = [] } = await browser.storage.local.get('groups');
-  browser.storage.local.set({ groups: [...groups.slice(-49), g] }).catch(() => {});
+  ourGroups.add(g);
+  saveGroups();
   return g;
 }
+
+// Ids of the groups Claude made, kept across restarts (Firefox keeps group ids) to give them back after one.
+const ourGroups = new Set();
+const leftoverGroups = new Set(); // made before the last restart
+const saveGroups = () => browser.storage.local.set({ groups: [...ourGroups, ...leftoverGroups] }).catch(() => {});
+// A window closing at shutdown keeps its groups for session restore, so they stay listed.
+browser.tabGroups.onRemoved.addListener((g, info) => {
+  if (info?.isWindowClosing) return;
+  if (ourGroups.delete(g.id) | leftoverGroups.delete(g.id)) saveGroups();
+});
 
 async function addToGroup(s, tabId) {
   s.tabs.add(tabId);
@@ -991,7 +1003,12 @@ async function settle(ctx, tabId, frameId, t0) {
     }
     return await agent(ctx, tabId, 'after', [], { frameId, files: INPUT });
   }
-  catch (e) { if (/^(Cancelled|Blocked)/.test(e.message)) throw e; return null; }
+  catch (e) {
+    if (/^(Cancelled|Blocked)/.test(e.message)) throw e;
+    // The action window ends here too: no dialog answer or timer wrapper stays in the page.
+    await browser.scripting.executeScript({ target: { tabId, frameIds: [frameId] }, func: () => globalThis.__cifAgent?.run('reset', [], [], 0) }).catch(() => {});
+    return null;
+  }
 }
 
 // Signals a page that needs the human (login, CAPTCHA, payment): flashes the Claude window and notifies,
@@ -1589,8 +1606,8 @@ async function runOne(ctx, name, input, opts) {
   ctx.tabId = null;
   ctx.url = '';
   let outcome = 'ok';
-  // Tabs a page opens while a tool works on it (click, navigate, javascript_tool) are Claude's.
-  const on = typeof input?.tabId === 'number' ? input.tabId : null;
+  // Tabs a page opens while a tool acts on it are Claude's.
+  const on = ACTING_TOOLS.has(name) && typeof input?.tabId === 'number' ? input.tabId : null;
   if (on != null) acting.set(on, (acting.get(on) ?? 0) + 1);
   try {
     const result = await handler(ctx, input, opts);
