@@ -5,7 +5,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { CIF_DIR } from './paths.js';
+import { CIF_DIR, IS_WIN } from './paths.js';
 
 export const MAX_UPLOAD = 10 * 1024 * 1024;
 const SECRET = /^(\.env(\..*)?|id_(rsa|dsa|ecdsa|ed25519)(\.pub)?|\.netrc|\.npmrc|\.pypirc|\.git-credentials|credentials(\.json)?|\.?htpasswd|.*\.env|kubeconfig|service[-_]?account.*\.json|secrets?\..*|.*\.(pem|key|p8|p12|pfx|jks|keystore|kdbx|gpg|asc|ppk|ovpn|tfstate(\.backup)?|sqlite3?|db))$/i;
@@ -20,22 +20,46 @@ const TYPES = {
   ppt: 'application/vnd.ms-powerpoint', pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
 };
 
-const real = (p) => { try { return fs.realpathSync(p); } catch { return null; } };
-const within = (dir, file) => file === dir || file.startsWith(dir.endsWith(path.sep) ? dir : dir + path.sep);
+// native resolves 8.3 short names and the exact case on Windows (the temporary folder is often RUNNER~1-style).
+const real = (p) => { try { return fs.realpathSync.native(p); } catch { try { return fs.realpathSync(p); } catch { return null; } } };
+// Windows paths are case-insensitive: compare them lowercased.
+export function within(dir, file, win = IS_WIN) {
+  const [d, f, sep] = win ? [dir.toLowerCase(), file.toLowerCase(), '\\'] : [dir, file, path.sep];
+  return f === d || f.startsWith(d.endsWith(sep) ? d : d + sep);
+}
+
+// Windows path shapes that skip the root checks or reach beyond the local drive: `\\?\` and `\\.\` device paths,
+// UNC shares (opening one sends the user's credentials to that server), alternate data streams
+// (`C:\x\a.txt:stream`) and drive-less rooted paths such as `/c/Users/...` from Git Bash. Returns the reason or null.
+export function winPathError(p) {
+  if (/^[\\/]{2}/.test(p)) return `Device, extended-length and network paths are not supported: ${p}. Use a local path like C:\\Users\\...`;
+  if (/^[\\/]/.test(p)) return `Not a Windows path: ${p}. Use the full path with a drive letter, like C:\\Users\\...`;
+  if (/^[a-zA-Z]:[\\/]/.test(p) && p.indexOf(':', 2) >= 0) return `Alternate data streams are not allowed: ${p}`;
+  return null;
+}
 
 // Claude's temporary folder is shared only when it is the user's own, private, real folder (another
-// user could otherwise pre-create it in /tmp).
+// user could otherwise pre-create it in /tmp). Windows has no owner or mode to check here: the folder must be a
+// real directory, not a symlink or junction.
 function privateDir(p) {
   try {
     const st = fs.lstatSync(p);
+    if (IS_WIN) return st.isDirectory() ? p : null;
     return st.isDirectory() && st.uid === process.getuid?.() && (st.mode & 0o077) === 0 ? p : null;
   } catch { return null; }
 }
 
+// Where Claude Code puts its temporary files (CLAUDE_CODE_TMPDIR, else /tmp on macOS and the OS temp folder
+// elsewhere): <base>/claude-<uid> on Unix, <base>\claude on Windows.
+function claudeTempDirs() {
+  const override = process.env.CLAUDE_CODE_TMPDIR;
+  const bases = IS_WIN ? [override, os.tmpdir()] : [override, process.platform === 'darwin' ? '/tmp' : os.tmpdir(), '/tmp', '/private/tmp'];
+  return [...new Set(bases.filter((b) => b && path.isAbsolute(b)))].map((b) => path.join(b, IS_WIN ? 'claude' : `claude-${process.getuid?.()}`));
+}
+
 export function uploadRoots(cwd = process.cwd()) {
-  const uid = process.getuid?.() ?? '';
   const extra = (process.env.CIF_UPLOAD_DIRS ?? '').split(path.delimiter).filter(Boolean);
-  const temp = [`/tmp/claude-${uid}`, `/private/tmp/claude-${uid}`].map(privateDir);
+  const temp = claudeTempDirs().map(privateDir);
   const home = real(os.homedir());
   // A root that is, or contains, the home folder (a session started in ~ or /) would share everything.
   return [...new Set([cwd, ...temp, path.join(CIF_DIR, 'screenshots'), ...extra].filter(Boolean).map(real))]
@@ -48,7 +72,10 @@ export function readUploads(paths, roots = uploadRoots()) {
   const out = [];
   let total = 0;
   for (const p of paths) {
-    if (typeof p !== 'string' || !path.isAbsolute(p)) throw new Error(`Not an absolute path: ${p}`);
+    if (typeof p !== 'string') throw new Error(`Not an absolute path: ${p}`);
+    const winError = IS_WIN && winPathError(p);
+    if (winError) throw new Error(winError);
+    if (!path.isAbsolute(p)) throw new Error(`Not an absolute path: ${p}`);
     const file = real(p);
     if (!file) throw new Error(`File not found: ${p}`);
     const root = roots.find((r) => within(r, file));
