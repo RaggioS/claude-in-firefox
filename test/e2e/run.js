@@ -23,6 +23,8 @@ try { userManifest = fs.readFileSync(manifestFile, 'utf8'); } catch {}
 const root = fileURLToPath(new URL('../..', import.meta.url));
 const B = 'http://127.0.0.1:8765';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+// Tool texts show paths from the home folder on (~/x, ~\\x on Windows).
+const home = (p) => p.replace(/^~(?=[\\/])/, os.homedir());
 const results = [];
 
 function mcpClient() {
@@ -355,7 +357,7 @@ try {
     const ex = textOf(await mcp.call('gif_creator', { action: 'export', download: true, filename: 'flow', tabId }));
     const m = /^Exported flow\.gif \(3 frames, \d+x\d+, \d+ KB\) and downloaded it to (.+\.gif)/m.exec(ex);
     assert.ok(m, ex);
-    assert.equal(fs.readFileSync(m[1]).subarray(0, 6).toString(), 'GIF89a');
+    assert.equal(fs.readFileSync(home(m[1])).subarray(0, 6).toString(), 'GIF89a');
     assert.match(textOf(await mcp.call('list_downloads', {})), /flow\.gif\n   state: complete/);
   });
 
@@ -366,7 +368,7 @@ try {
     const ex = textOf(await mcp.call('gif_creator', { action: 'export', download: true, filename: 'flow', tabId }));
     const m = /^Exported flow\.webm \(WebM video, \d+ KB\) and downloaded it to (.+\.webm)/m.exec(ex);
     assert.ok(m, ex);
-    assert.deepEqual([...fs.readFileSync(m[1]).subarray(0, 4)], [0x1a, 0x45, 0xdf, 0xa3]);
+    assert.deepEqual([...fs.readFileSync(home(m[1])).subarray(0, 4)], [0x1a, 0x45, 0xdf, 0xa3]);
   });
 
   await step('downloads started by the page are listed', async () => {
@@ -385,9 +387,10 @@ try {
     const ok = textOf(await mcp.call('file_upload', { paths: [big], ref: input, tabId }));
     assert.match(ok, /^Uploaded 1 file\(s\) to file input: notes\.txt \(900 KB total\)/);
     assert.equal(first(await mcp.call('javascript_tool', { action: 'javascript_exec', text: "document.getElementById('out').textContent", tabId })), `notes.txt:text/plain:${900 * 1024}`);
-    const outside = await mcp.call('file_upload', { paths: ['/etc/hosts'], ref: input, tabId });
+    const system = win ? process.env.ComSpec : '/etc/hosts'; // a file that always exists, outside the shared folders
+    const outside = await mcp.call('file_upload', { paths: [system], ref: input, tabId });
     assert.ok(outside.isError);
-    assert.match(textOf(outside), /File not allowed: \/etc\/hosts/);
+    assert.ok(textOf(outside).startsWith(`File not allowed: ${system}`), textOf(outside));
     const env = path.join(downloadDir, '.env');
     fs.writeFileSync(env, 'SECRET=1');
     assert.match(textOf(await mcp.call('file_upload', { paths: [env], ref: input, tabId })), /File not allowed/);
