@@ -62,21 +62,36 @@ function writeIfChanged(file, content, mode) {
 
 // Windows registration: the default value of this key is the manifest path. HKCU\Software is shared by 32-bit
 // and 64-bit programs (learn.microsoft.com/en-us/windows/win32/winprog64/shared-registry-keys): one view.
-// reg.exe prints in the OEM code page, so nothing here decides on decoded text: questions go to reg itself.
+// reg.exe prints in the OEM code page, so values are read from reg export files (UTF-16), never from its output.
 const REG_KEY = `HKCU\\Software\\Mozilla\\NativeMessagingHosts\\${HOST_NAME}`;
 const system32 = (exe) => path.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', exe);
 const reg = (...args) => execFileSync(system32('reg.exe'), args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true });
 
-// Default value of a key as a Windows path, or null (no key, no value, "(value not set)"...). For display and
-// App Paths only: a path with characters outside the OEM code page comes back garbled.
-function regPath(key) {
-  try { const v = /\sREG_(?:EXPAND_)?SZ\s+(.+)$/m.exec(reg('query', key, '/ve'))?.[1].trim(); return v && /^[a-zA-Z]:[\\/]/.test(v) ? v : null; } catch { return null; }
+// Default value of a .reg export (UTF-16 text): `@="C:\\path"` with \\ and \" escaped. null when absent.
+export function parseRegExport(text) {
+  const m = /^@="((?:[^"\\]|\\.)*)"\s*$/m.exec(text.replace(/^\uFEFF/, ''));
+  return m ? m[1].replace(/\\(.)/g, '$1') : null;
 }
 
-// Does the key hold exactly this manifest path? reg compares (case-insensitively); only its exit status is used.
-export function isRegistered(manifest) {
-  try { reg('query', REG_KEY, '/f', manifest, '/d', '/e', '/t', 'REG_SZ'); return true; } catch { return false; }
+// Default value of a key, read byte-safe through reg export (reg query prints in the OEM code page, and its
+// /f search exits 0 even without a match, as Windows CI showed). null when the key or the value is missing.
+export function regDefault(key) {
+  const file = path.join(CIF_DIR, `reg-${process.pid}.reg`);
+  try {
+    ensureDir();
+    reg('export', key, file, '/y');
+    return parseRegExport(fs.readFileSync(file).toString('utf16le'));
+  } catch { return null; } finally { try { fs.unlinkSync(file); } catch {} }
 }
+
+// Default value of a key when it is a Windows path (App Paths), else null.
+function regPath(key) {
+  const v = regDefault(key);
+  return v && /^[a-zA-Z]:[\\/]/.test(v) ? v : null;
+}
+
+// Does the key hold this manifest path? Windows paths compare case-insensitively.
+export const isRegistered = (manifest) => regDefault(REG_KEY)?.toLowerCase() === manifest.toLowerCase();
 
 const register = (manifest) => reg('add', REG_KEY, '/ve', '/t', 'REG_SZ', '/d', manifest, '/f');
 const unregister = () => { try { reg('delete', REG_KEY, '/f'); } catch {} };

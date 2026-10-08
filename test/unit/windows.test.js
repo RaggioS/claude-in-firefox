@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { wrapperScript, wrapperTarget } from '../../host/install.js';
+import { wrapperScript, wrapperTarget, parseRegExport, regDefault } from '../../host/install.js';
 import { pipeName, PIPE_RE } from '../../host/paths.js';
 
 test('windows wrapper: UTF-8, % doubled, no %*, nothing printed, paths pinned', () => {
@@ -36,16 +36,20 @@ test('pipe names are random, in the pipe namespace and recognised by discovery',
   assert.ok(!PIPE_RE.test('\\\\.\\pipe\\cif-../../x'));
 });
 
-// ensureNativeManifest relies on reg.exe exiting non-zero when /f /e finds no match: check it on real Windows.
-test('reg query /f /e exits 0 only on an exact data match', { skip: process.platform !== 'win32' }, () => {
+test('reg export parsing: escapes, BOM, missing value', () => {
+  assert.equal(parseRegExport('\uFEFFWindows Registry Editor Version 5.00\r\n\r\n[HKEY_CURRENT_USER\\Software\\x]\r\n@="C:\\\\Users\\\\Zoë \\"q\\"\\\\a.json"\r\n'), 'C:\\Users\\Zoë "q"\\a.json');
+  assert.equal(parseRegExport('Windows Registry Editor Version 5.00\r\n\r\n[HKEY_CURRENT_USER\\Software\\x]\r\n"name"="v"\r\n'), null);
+});
+
+// The registration check reads the key byte-safe: a non-ASCII path must round-trip exactly on real Windows.
+test('regDefault round-trips a non-ASCII path; a missing key is null', { skip: process.platform !== 'win32' }, () => {
   const key = `HKCU\\Software\\cif-test-${process.pid}`;
-  const run = (...args) => { try { execFileSync('reg', args, { stdio: 'ignore' }); return 0; } catch (e) { return e.status ?? 1; } };
+  const value = 'C:\\Users\\Zoë 100%\\.claude-in-firefox\\claude_in_firefox.json';
   try {
-    assert.equal(run('add', key, '/ve', '/t', 'REG_SZ', '/d', 'C:\\cif\\a.json', '/f'), 0);
-    assert.equal(run('query', key, '/f', 'C:\\cif\\a.json', '/d', '/e', '/t', 'REG_SZ'), 0);
-    assert.notEqual(run('query', key, '/f', 'C:\\cif\\b.json', '/d', '/e', '/t', 'REG_SZ'), 0);
-    assert.notEqual(run('query', key, '/f', 'C:\\cif\\a', '/d', '/e', '/t', 'REG_SZ'), 0);
+    execFileSync('reg', ['add', key, '/ve', '/t', 'REG_SZ', '/d', value, '/f'], { stdio: 'ignore' });
+    assert.equal(regDefault(key), value);
   } finally {
-    run('delete', key, '/f');
+    try { execFileSync('reg', ['delete', key, '/f'], { stdio: 'ignore' }); } catch {}
   }
+  assert.equal(regDefault(key), null);
 });
