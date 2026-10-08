@@ -8,9 +8,9 @@ var CifPolicy = (() => {
   ];
   // Browser-internal hosts Firefox protects anyway; refuse early with a clear message.
   const ALWAYS_BLOCKED_HOSTS = ['addons.mozilla.org', 'accounts.firefox.com'];
-  const ALLOWED_SCHEMES = ['http:', 'https:', 'file:', 'data:'];
+  const ALLOWED_SCHEMES = ['http:', 'https:', 'data:'];
 
-  const normalize = (entry) => String(entry).trim().toLowerCase().replace(/^\*\./, '').replace(/^https?:\/\//, '').replace(/\/.*$/, '');
+  const normalize = (entry) => String(entry).trim().toLowerCase().replace(/^\*\./, '').replace(/^https?:\/\//, '').replace(/\/.*$/, '').replace(/\.+$/, '');
   const hostMatches = (host, entry) => host === entry || host.endsWith('.' + entry);
 
   // Returns null when allowed, or a human-readable reason when blocked.
@@ -19,7 +19,7 @@ var CifPolicy = (() => {
     let u;
     try { u = new URL(url); } catch { return `Invalid URL: ${url}`; }
     if (!ALLOWED_SCHEMES.includes(u.protocol)) return `${u.protocol} pages cannot be automated`;
-    const host = u.hostname.toLowerCase();
+    const host = u.hostname.toLowerCase().replace(/\.+$/, ''); // 'paypal.com.' is the same host as 'paypal.com'
     if (ALWAYS_BLOCKED_HOSTS.some((e) => hostMatches(host, e))) return `${host} is a protected Firefox page`;
     const hit = (denyList || []).map(normalize).find((e) => e && hostMatches(host, e));
     return hit ? `${host} is on the deny-list (${hit}). Ask the user to do this step themselves.` : null;

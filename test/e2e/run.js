@@ -106,13 +106,17 @@ try {
     assert.ok(r.content.some((c) => c.type === 'image'));
   });
 
-  await step('strict CSP: javascript_tool falls back to isolated context', async () => {
+  await step('strict script CSP: javascript_tool reports the block', async () => {
     await mcp.call('navigate', { url: `${B}/csp`, tabId });
     const t = textOf(await mcp.call('javascript_tool', { action: 'javascript_exec', text: "document.getElementById('t').textContent", tabId }));
-    assert.match(t, /^Strict CSP/);
-    assert.match(t, /Content Security Policy/);
-    const styled = textOf(await mcp.call('javascript_tool', { action: 'javascript_exec', text: 'globalThis.__cifIndicator.styled()', tabId }));
-    assert.match(styled, /^true/, `indicator styles apply under strict CSP: ${styled}`);
+    assert.match(t, /Content Security Policy blocks JavaScript evaluation/);
+  });
+
+  await step('strict style CSP: indicator keeps its styles', async () => {
+    await mcp.call('navigate', { url: `${B}/style-csp`, tabId });
+    await sleep(300);
+    const t = textOf(await mcp.call('javascript_tool', { action: 'javascript_exec', text: "document.querySelector('cif-indicator')?.dataset.cifStyled", tabId }));
+    assert.equal(t, 'true');
   });
 
   await step('deny-list blocks navigation', async () => {
@@ -131,6 +135,14 @@ try {
     const t = textOf(await mcp.call('tabs_create_mcp'));
     const created = Number(/Tab ID: (\d+)/.exec(t)[1]);
     assert.match(textOf(await mcp.call('tabs_close_mcp', { tabId: created })), new RegExp(`Closed tab ${created}`));
+  });
+
+  await step('parallel calls of one session are serialized', async () => {
+    const rs = await Promise.all([mcp.call('tabs_create_mcp'), mcp.call('tabs_create_mcp')]);
+    const ids = rs.map((r) => Number(/Tab ID: (\d+)/.exec(textOf(r))[1]));
+    const ctx = textOf(await mcp.call('tabs_context_mcp'));
+    for (const id of ids) assert.match(ctx, new RegExp(`tabId ${id}:`));
+    for (const id of ids) await mcp.call('tabs_close_mcp', { tabId: id });
   });
 
   await step('second session is isolated from the first', async () => {

@@ -11,13 +11,14 @@ switch (cmd) {
   case 'mcp': runMcp(); break;
   case 'native-host': runNativeHost(); break;
   case 'install': {
-    const r = ensureNativeManifest();
+    const r = ensureNativeManifest({ force: true });
     console.log(`Native host ${r.changed ? 'installed' : 'already up to date'}: ${r.manifest}`);
     break;
   }
   case 'uninstall': uninstall(); console.log('Native host removed.'); break;
   case 'doctor': {
     const r = ensureNativeManifest();
+    console.log(`host:       ${r.changed ? 'updated' : 'up to date'} (${r.wrapper})`);
     const profiles = listProfiles();
     console.log(`node:       ${process.version}`);
     console.log(`manifest:   ${r.manifest}`);

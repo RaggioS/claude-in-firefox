@@ -33,6 +33,9 @@ test('policy: deny-list host-suffix match and internal pages', () => {
   assert.match(CifPolicy.check('https://login.bank.example', deny), /deny-list/);
   assert.match(CifPolicy.check('https://acme.io', deny), /deny-list/);
   assert.equal(CifPolicy.check('https://notpaypal.com', deny), null);
+  assert.match(CifPolicy.check('https://paypal.com./', deny), /deny-list/);
+  assert.match(CifPolicy.check('https://www.paypal.com../x', deny), /deny-list/);
+  assert.match(CifPolicy.check('file:///etc/passwd', deny), /cannot be automated/);
   assert.match(CifPolicy.check('about:config', deny), /cannot be automated/);
   assert.match(CifPolicy.check('moz-extension://x/y', deny), /cannot be automated/);
   assert.match(CifPolicy.check('https://addons.mozilla.org/it/', deny), /protected/);

@@ -8,13 +8,18 @@ export class BrowserClient {
     this.socket = null;
     this.pending = new Map(); // id -> { resolve, reject, timer }
     this.nextId = 1;
-    this.profileId = null; // pinned by select_browser; otherwise the most recently started profile
+    this.connecting = null;
   }
 
-  async connect() {
-    if (this.socket) return;
-    const profiles = listProfiles();
-    const target = this.profileId ?? profiles[0]?.profileId;
+  // Concurrent tool calls share one connection attempt, so a session never owns two sockets (= two sids).
+  connect() {
+    if (this.socket) return Promise.resolve();
+    this.connecting ??= this.open().finally(() => { this.connecting = null; });
+    return this.connecting;
+  }
+
+  async open() {
+    const target = listProfiles()[0]?.profileId; // most recently started profile
     if (!target) {
       throw new Error('Firefox is not connected. Make sure Firefox is running with the Claude in Firefox extension enabled (run `cif doctor` to check the setup).');
     }
@@ -50,6 +55,8 @@ export class BrowserClient {
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         this.pending.delete(id);
+        // Tell the extension to stop working on it, so a late action cannot land after the error.
+        this.socket?.write(encodeLine({ id: this.nextId++, method: 'cancel', params: { id } }));
         reject(new Error(`Timed out after ${timeoutMs / 1000}s waiting for Firefox. The page may be blocked by a dialog (alert/confirm) or still loading.`));
       }, timeoutMs);
       this.pending.set(id, { resolve, reject, timer });

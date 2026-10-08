@@ -13,6 +13,7 @@ const { encodeNative, nativeDecoder } = await import('../../host/framing.js');
 const { runNativeHost, listen } = await import('../../host/native-host.js');
 const { BrowserClient } = await import('../../host/client.js');
 const { socketPath, listProfiles } = await import('../../host/paths.js');
+const { createServer } = await import('../../host/mcp.js');
 
 const PROFILE = '11111111-2222-4333-8444-555555555555';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -66,7 +67,11 @@ test('errors from the extension reject the request', async () => {
 
 test('listen replaces a stale socket file but waits for a live one', async () => {
   const p = path.join(process.env.CIF_DIR, 'stale.sock');
-  fs.writeFileSync(p, ''); // stale leftover (not listening)
+  // Stale leftover: a socket file with no listener (renamed away so close() cannot unlink it).
+  const dead = net.createServer();
+  await listen(dead, p + '.tmp');
+  fs.renameSync(p + '.tmp', p);
+  await new Promise((r) => dead.close(r));
   const s1 = net.createServer();
   await listen(s1, p);
   const s2 = net.createServer();
@@ -74,7 +79,46 @@ test('listen replaces a stale socket file but waits for a live one', async () =>
   s1.close();
 });
 
+test('listen never removes a path that is not a socket', async () => {
+  const p = path.join(process.env.CIF_DIR, 'file.sock');
+  fs.writeFileSync(p, 'x');
+  await assert.rejects(listen(net.createServer(), p, { attempts: 2, delayMs: 10 }), /ENOTSOCK|EADDRINUSE/);
+  assert.equal(fs.readFileSync(p, 'utf8'), 'x');
+});
+
 test('client reports a clear error when Firefox is not connected', async () => {
   const c = new BrowserClient();
   await assert.rejects(c.request('tool', {}), /Firefox is not connected/);
+});
+
+test('concurrent first calls share one connection (one session)', async () => {
+  const ext = fakeExtension((m) => ({ result: { sid: m.sid } }));
+  for (let i = 0; i < 40 && !ext.seen.some((m) => m.type === 'ready'); i++) await sleep(25);
+  const c = new BrowserClient();
+  const [r1, r2] = await Promise.all([c.request('tool', {}), c.request('tool', {})]);
+  assert.equal(r1.sid, r2.sid);
+  c.close();
+  ext.stdin.end();
+  await sleep(50);
+});
+
+test('an exiting host leaves a newer host socket alone', async () => {
+  const ext = fakeExtension(() => ({ result: {} }));
+  for (let i = 0; i < 40 && !ext.seen.some((m) => m.type === 'ready'); i++) await sleep(25);
+  fs.unlinkSync(socketPath(PROFILE)); // a newer host took over the path
+  const newer = net.createServer();
+  await listen(newer, socketPath(PROFILE));
+  ext.stdin.end();
+  await sleep(50);
+  assert.equal(fs.existsSync(socketPath(PROFILE)), true);
+  newer.close();
+});
+
+test('mcp: notifications never run, protocol version is negotiated', async () => {
+  let calls = 0;
+  const { handle } = createServer({ request: async () => { calls++; return {}; } });
+  assert.equal(await handle({ jsonrpc: '2.0', method: 'tools/call', params: { name: 'navigate', arguments: {} } }), undefined);
+  assert.equal(calls, 0);
+  assert.equal((await handle({ id: 1, method: 'initialize', params: { protocolVersion: '2024-11-05' } })).protocolVersion, '2024-11-05');
+  assert.equal((await handle({ id: 2, method: 'initialize', params: { protocolVersion: '1999-01-01' } })).protocolVersion, '2025-11-25');
 });

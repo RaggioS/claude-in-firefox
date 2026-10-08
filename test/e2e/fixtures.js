@@ -10,6 +10,7 @@ const routes = {
   '/plain': [{}, page('Plain fixture', `<script>window.pageVar = 42; console.log('early-plain');</script>
 <main><h1>Fixture heading</h1><article>${ARTICLE}</article></main><div style="height:2500px"></div>`)],
   '/csp': [{ 'Content-Security-Policy': "script-src 'self'; style-src 'self'" }, page('CSP fixture', '<h1 id="t">Strict CSP</h1>')],
+  '/style-csp': [{ 'Content-Security-Policy': "style-src 'self'" }, page('Style CSP fixture', '<h1>Strict style CSP</h1>')],
   '/redirect': [{ Location: 'http://127.0.0.1:8765/plain' }, '', 302],
 };
 

@@ -1,5 +1,5 @@
-// Self-install of the native messaging host. Runs on every MCP start (idempotent), so a plugin
-// update that moves the install directory never leaves Firefox pointing at a stale path.
+// Self-install of the native messaging host. Every MCP start checks it, so a plugin update that moves
+// the install directory never leaves Firefox pointing at a stale path.
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -8,6 +8,21 @@ import { fileURLToPath } from 'node:url';
 import { CIF_DIR, HOST_NAME, EXTENSION_ID, ensureDir } from './paths.js';
 
 const CIF_JS = fileURLToPath(new URL('./cif.js', import.meta.url));
+const VERSION = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url))).version;
+
+const newer = (a, b) => {
+  const [x, y] = [a, b].map((v) => String(v).split('.').map(Number));
+  for (let i = 0; i < 3; i++) if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) > (y[i] || 0);
+  return false;
+};
+
+// Version of the install the current wrapper runs, or null when it is gone (plugin removed or moved).
+function installedVersion() {
+  try {
+    const target = fs.readFileSync(wrapperFile(), 'utf8').match(/exec '[^']*' '([^']*)'/)?.[1];
+    return JSON.parse(fs.readFileSync(path.join(path.dirname(target), '../package.json'), 'utf8')).version;
+  } catch { return null; }
+}
 
 export function manifestDir() {
   if (process.platform === 'darwin') return path.join(os.homedir(), 'Library/Application Support/Mozilla/NativeMessagingHosts');
@@ -26,11 +41,16 @@ function writeIfChanged(file, content, mode) {
   return true;
 }
 
-// Firefox starts native hosts with a minimal environment, so the wrapper pins absolute paths.
-export function ensureNativeManifest() {
+// Firefox starts native hosts with a minimal environment, so the wrapper pins absolute paths (and a
+// custom CIF_DIR, else host and MCP would look for the socket in different places).
+// Without force, a newer live install keeps the host (an older plugin copy must not downgrade it).
+export function ensureNativeManifest({ force = false } = {}) {
   ensureDir();
+  const current = installedVersion();
+  if (!force && current && newer(current, VERSION)) return { changed: false, manifest: manifestFile(), wrapper: wrapperFile() };
   fs.mkdirSync(manifestDir(), { recursive: true });
-  const wrapper = `#!/bin/sh\nexec ${q(process.execPath)} ${q(CIF_JS)} native-host "$@"\n`;
+  const env = process.env.CIF_DIR ? `export CIF_DIR=${q(CIF_DIR)}\n` : '';
+  const wrapper = `#!/bin/sh\n${env}exec ${q(process.execPath)} ${q(CIF_JS)} native-host "$@"\n`;
   const manifest = JSON.stringify({
     name: HOST_NAME,
     description: 'Claude in Firefox native host',
@@ -54,8 +74,7 @@ export function firefoxRunning() {
 }
 
 // Opens the user's normal Firefox (default profile, no debugging flags).
-export function launchFirefox(url) {
-  const args = url ? [url] : [];
-  if (process.platform === 'darwin') execFileSync('open', ['-a', 'Firefox', ...args]);
-  else execFileSync('sh', ['-c', 'nohup firefox "$@" >/dev/null 2>&1 &', 'sh', ...args]);
+export function launchFirefox() {
+  if (process.platform === 'darwin') execFileSync('open', ['-a', 'Firefox']);
+  else execFileSync('sh', ['-c', 'nohup firefox >/dev/null 2>&1 &']);
 }

@@ -1,3 +1,4 @@
+// @mozilla/readability 0.6.0 (Apache-2.0), vendored from npm.
 /*
  * Copyright (c) 2010 Arc90 Inc
  *

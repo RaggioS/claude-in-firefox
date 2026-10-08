@@ -57,28 +57,21 @@ if (!globalThis.__cifAgent) {
       return { title: document.title, url: location.href, text: text.replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim() };
     },
 
-    // Page context first (sees page variables). Strict-CSP pages forbid eval in every world, so fall back
-    // to a Function in the isolated world: DOM access works, page JavaScript variables do not.
+    // Runs in the page's own world (page variables visible). Never falls back to the isolated world:
+    // code there could reach extension APIs (storage, runtime) and switch off the deny-list.
     async evaluate(code) {
-      try {
-        return { value: serialize(await settle(window.wrappedJSObject.eval(code))) };
-      } catch (e) {
-        if (!/EvalError|Content Security Policy|CSP/.test(String(e?.name) + String(e?.message))) return { value: `Error: ${errorText(e)}` };
-      }
-      const note = "the page's Content Security Policy blocks eval, so the code ran in the extension's isolated context: DOM access works, page JavaScript variables are not visible";
-      try {
-        let fn;
-        try { fn = new Function(`return (${code}\n)`); } catch { fn = new Function(code); }
-        return { value: serialize(await fn()), note };
-      } catch (e) {
-        return { value: `Error: ${errorText(e)}`, note };
-      }
+      const page = window.wrappedJSObject;
+      try { page.eval('0'); }
+      catch { return { value: "Error: this page's Content Security Policy blocks JavaScript evaluation. Use read_page, find, get_page_text or computer instead." }; }
+      try { return { value: serialize(await settle(page.eval(code))) }; }
+      catch (e) { return { value: `Error: ${errorText(e)}` }; }
     },
   };
 
   globalThis.__cifAgent = {
     async run(op, args, denyList) {
-      const blocked = CifPolicy.check(location.href, denyList);
+      // about:blank/srcdoc documents inherit their opener's origin: check the origin as well as the URL.
+      const blocked = CifPolicy.check(location.href, denyList) || (self.origin !== 'null' && CifPolicy.check(self.origin + '/', denyList));
       if (blocked) return { blocked };
       if (!ops[op]) return { error: `unknown op ${op}` };
       try { return { value: await ops[op](...args) }; }

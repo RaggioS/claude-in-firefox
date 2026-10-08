@@ -16,8 +16,6 @@
     "lint:ext": "web-ext lint --source-dir extension"
   },
   "devDependencies": {
-    "@mozilla/readability": "0.6.0",
-    "acorn": "8.18.0",
     "web-ext": "8.10.0"
   }
 }

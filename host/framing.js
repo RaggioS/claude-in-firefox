@@ -26,17 +26,19 @@ export function encodeLine(obj) {
   return JSON.stringify(obj) + '\n';
 }
 
-export function lineDecoder(onMessage) {
+// maxLine bounds memory against a peer that never sends a newline; onOversize reports the drop.
+export function lineDecoder(onMessage, { maxLine = 8 * 1024 * 1024, onOversize = () => {}, onMalformed = () => {} } = {}) {
   let buf = '';
   return (chunk) => {
     buf += chunk;
+    if (buf.length > maxLine && buf.indexOf('\n') < 0) { buf = ''; onOversize(); return; }
     let i;
     while ((i = buf.indexOf('\n')) >= 0) {
       const line = buf.slice(0, i);
       buf = buf.slice(i + 1);
       if (!line.trim()) continue;
       let msg;
-      try { msg = JSON.parse(line); } catch { continue; } // drop malformed lines, keep the stream alive
+      try { msg = JSON.parse(line); } catch { onMalformed(); continue; } // keep the stream alive
       onMessage(msg);
     }
   };

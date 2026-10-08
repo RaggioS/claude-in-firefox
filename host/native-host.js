@@ -7,12 +7,14 @@ import { encodeNative, nativeDecoder, encodeLine, lineDecoder } from './framing.
 import { ensureDir, socketPath, metaPath, PROFILE_ID_RE } from './paths.js';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const MAX_TO_EXTENSION = 1000 * 1000;
 
+// true = a host is listening, false = stale file. Any other error is not ours to clean up.
 function isLive(sockPath) {
-  return new Promise((resolve) => {
+  return new Promise((resolve, reject) => {
     const s = net.connect(sockPath);
     s.once('connect', () => { s.destroy(); resolve(true); });
-    s.once('error', () => resolve(false));
+    s.once('error', (e) => (e.code === 'ECONNREFUSED' || e.code === 'ENOENT' ? resolve(false) : reject(e)));
   });
 }
 
@@ -45,18 +47,16 @@ export function runNativeHost({ stdin = process.stdin, stdout = process.stdout, 
 
   const toExtension = (msg) => stdout.write(encodeNative(msg));
 
+  // Closing a unix-socket server makes libuv unlink the path by name, so close only while the path is
+  // still ours; if a newer host owns it, just exit and leave its socket alone.
   function cleanup() {
     for (const { socket } of clients.values()) socket.destroy();
-    server?.close();
-    // Only remove the socket if it is still ours (a newer host may already own the path).
-    if (profileId) {
-      try {
-        if (fs.statSync(socketPath(profileId)).ino === ino) {
-          fs.unlinkSync(socketPath(profileId));
-          fs.unlinkSync(metaPath(profileId));
-        }
-      } catch {}
-    }
+    if (!server || !profileId) return;
+    let ours = false;
+    try { ours = fs.statSync(socketPath(profileId)).ino === ino; } catch {}
+    if (!ours) { server.unref(); return; } // exit follows; unref only lets an in-process caller finish
+    server.close();
+    try { fs.unlinkSync(metaPath(profileId)); } catch {}
   }
 
   function onClient(socket) {
@@ -66,9 +66,15 @@ export function runNativeHost({ stdin = process.stdin, stdout = process.stdout, 
     socket.setEncoding('utf8');
     socket.on('data', lineDecoder((msg) => {
       if (typeof msg.id !== 'number' || typeof msg.method !== 'string') return;
+      const req = { type: 'request', sid, id: msg.id, method: msg.method, params: msg.params ?? {} };
+      // Firefox drops the whole native port on a message over 1 MB: refuse it here instead.
+      if (Buffer.byteLength(JSON.stringify(req)) > MAX_TO_EXTENSION) {
+        socket.write(encodeLine({ type: 'response', id: msg.id, error: 'Request too large for Firefox (over 1 MB).' }));
+        return;
+      }
       client.used = true;
-      toExtension({ type: 'request', sid, id: msg.id, method: msg.method, params: msg.params ?? {} });
-    }));
+      toExtension(req);
+    }, { onOversize: () => socket.destroy() }));
     socket.on('error', () => {});
     socket.on('close', () => {
       clients.delete(sid);
@@ -93,8 +99,9 @@ export function runNativeHost({ stdin = process.stdin, stdout = process.stdout, 
 
   stdin.on('data', nativeDecoder((msg) => {
     if (msg.type === 'hello') {
-      start(msg).catch((e) => { toExtension({ type: 'fatal', error: String(e.message) }); cleanup(); exit(1); });
-    } else if (msg.type === 'response' || msg.type === 'event') {
+      // stderr of a native host shows up in Firefox's browser console.
+      start(msg).catch((e) => { process.stderr.write(`claude-in-firefox host: ${e.message}\n`); cleanup(); exit(1); });
+    } else if (msg.type === 'response') {
       clients.get(msg.sid)?.socket.write(encodeLine(msg));
     }
   }));
