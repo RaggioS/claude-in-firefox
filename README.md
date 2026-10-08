@@ -82,3 +82,9 @@ npm run e2e          # temporary Firefox profile + fixture server, every tool en
 npm run lint:ext
 AMO_JWT_ISSUER=... AMO_JWT_SECRET=... npm run sign   # signed XPI in dist/ (unlisted AMO channel)
 ```
+
+Releasing a new version: bump the version in `package.json`, `extension/manifest.json` and
+`.claude-plugin/plugin.json` (a unit test keeps them equal). Then sign it on the unlisted AMO channel, either
+with `npm run sign` or by uploading `npm run build`'s zip in the AMO Developer Hub ("On your own", with the
+source and build notes). Put the signed file in `dist/` as `claude_for_firefox-<version>.xpi`. The plugin
+offers it to Firefox when it is newer than the installed extension.

@@ -1,6 +1,6 @@
 {
   "manifest_version": 2,
-  "name": "Claude in Firefox",
+  "name": "Claude for Firefox",
   "version": "0.1.0",
   "description": "Lets Claude Code use your Firefox: open tabs in its own group, read pages, click, type and take screenshots.",
   "permissions": [
@@ -26,7 +26,7 @@
     ]
   },
   "browser_action": {
-    "default_title": "Claude in Firefox — idle",
+    "default_title": "Claude for Firefox — idle",
     "default_icon": "icons/icon.svg",
     "default_popup": "popup.html"
   },

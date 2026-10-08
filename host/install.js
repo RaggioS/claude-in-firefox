@@ -53,7 +53,7 @@ export function ensureNativeManifest({ force = false } = {}) {
   const wrapper = `#!/bin/sh\n${env}exec ${q(process.execPath)} ${q(CIF_JS)} native-host "$@"\n`;
   const manifest = JSON.stringify({
     name: HOST_NAME,
-    description: 'Claude in Firefox native host',
+    description: 'Claude for Firefox native host',
     path: wrapperFile(),
     type: 'stdio',
     allowed_extensions: [EXTENSION_ID],

@@ -37,7 +37,7 @@ function offerExtension(reason) {
   if (!xpi || offered) return false;
   offered = true;
   try { launchFirefox(xpi.file); } catch { return false; }
-  return `Firefox is showing an install prompt for the Claude in Firefox extension (${reason}). Ask the user to click "Add" in Firefox, then try again.`;
+  return `Firefox is showing an install prompt for the Claude for Firefox extension (${reason}). Ask the user to click "Add" in Firefox, then try again.`;
 }
 
 // Firefox closed: open the user's normal Firefox (owner request: tools work without starting it by
@@ -51,7 +51,7 @@ async function ensureBrowser() {
   }
   if (!live.length) {
     throw new Error(offerExtension('not installed yet')
-      || 'Firefox is running but the Claude in Firefox extension is not connected. Install or enable the extension in Firefox (about:addons), then try again.');
+      || 'Firefox is running but the Claude for Firefox extension is not connected. Install or enable the extension in Firefox (about:addons), then try again.');
   }
   const xpi = packagedXpi();
   if (xpi && live.every((p) => p.version && newer(xpi.version, p.version))) {
