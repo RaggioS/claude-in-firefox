@@ -75,7 +75,7 @@ export class BrowserClient {
     }
     // An oversized reply cannot be matched to its call: fail the pending calls now, not after the timeout,
     // but keep the connection (and with it the session and its tabs). The extension caps results below this.
-    const socket = await dial(target, (msg) => this.onMessage(msg), { maxLine: 64 * 1024 * 1024, onOversize: () => this.failPending('The reply from Firefox was too large. Ask for less at once.') })
+    const socket = await dial(target, (msg) => this.onMessage(msg), { timeoutMs: 5000, maxLine: 64 * 1024 * 1024, onOversize: () => this.failPending('The reply from Firefox was too large. Ask for less at once.') })
       .catch((e) => { throw new Error(`Cannot reach Firefox (${e.code}). Is Firefox running with the extension enabled?`); });
     this.profileId = target.profileId;
     socket.on('close', () => {
@@ -138,7 +138,7 @@ export class BrowserClient {
             if (msg.error) return fail();
             clearTimeout(timer);
             resolve({ profileId: p.profileId, label: msg.result?.label ?? p.label });
-          }).then((s) => {
+          }, { timeoutMs: 5000 }).then((s) => {
             if (over) return s.destroy();
             sockets.push(s);
             s.on('error', fail);
