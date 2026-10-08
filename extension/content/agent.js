@@ -95,6 +95,7 @@ if (!globalThis.__cifAgent) {
     // Before an action: how to answer a page dialog it may open, and start watching the DOM.
     before(accept, text) {
       globalThis.__cifHooks?.open(accept, text);
+      globalThis.__cifHooks?.hookTimers();
       watch.observer?.disconnect();
       watch.added = new Set();
       watch.t0 = Date.now();
@@ -120,15 +121,15 @@ if (!globalThis.__cifAgent) {
       return true;
     },
 
-    // After an action: wait until the DOM is quiet for quietMs (at most capMs), then report what appeared
-    // (controls, dialogs, toasts), how page dialogs were answered, and pages that need the user.
-    async after(quietMs, capMs) {
-      const start = performance.now();
-      const hooks = globalThis.__cifHooks;
-      const busy = () => performance.now() - watch.last < quietMs || (hooks?.inflight(watch.t0) ?? 0) > 0;
-      while (watch.observer && performance.now() - start < capMs && busy()) {
-        await new Promise((r) => setTimeout(r, 40));
-      }
+    // While an action settles: did the DOM change in the last quietMs, or is a page request still running?
+    // The background polls this: page timers of a background tab fire at most once a second.
+    busy(quietMs) {
+      return !!watch.observer && (performance.now() - watch.last < quietMs || (globalThis.__cifHooks?.inflight(watch.t0) ?? 0) > 0);
+    },
+
+    // After an action has settled: report what appeared (controls, dialogs, toasts), how page dialogs were
+    // answered, and pages that need the user.
+    after() {
       watch.observer?.disconnect();
       watch.observer = null;
       const h = globalThis.__cifHooks;

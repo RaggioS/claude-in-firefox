@@ -1,7 +1,7 @@
 {
   "manifest_version": 2,
   "name": "Claude for Firefox",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Lets Claude Code use your Firefox: open tabs in its own group, read pages, click, type and take screenshots.",
   "permissions": [
     "tabs",

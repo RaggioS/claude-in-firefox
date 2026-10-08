@@ -40,6 +40,8 @@ function mcpClient() {
       pending.get(msg.id)?.(msg);
     }
   });
+  // A crashed MCP server fails the waiting calls, so the run still ends and restores the user's setup.
+  proc.on('exit', () => { for (const r of pending.values()) r({ error: { message: 'MCP server exited' } }); pending.clear(); });
   const rpc = (method, params) => new Promise((resolve) => {
     const id = next++;
     pending.set(id, resolve);
@@ -53,7 +55,8 @@ const textOf = (r) => r.content.filter((c) => c.type === 'text').map((c) => c.te
 const first = (r) => r.content[0].text; // main result block, without the tab context
 
 async function step(name, fn) {
-  try { await fn(); results.push(['PASS', name]); }
+  const t0 = Date.now();
+  try { await fn(); results.push(['PASS', name, `${Date.now() - t0} ms`]); }
   catch (e) { results.push(['FAIL', name, e.message.replace(/\s+/g, ' ').slice(0, 400)]); }
 }
 
@@ -66,9 +69,17 @@ const shortcutFile = path.join(SHORTCUTS_DIR, 'e2e-summary.md');
 fs.mkdirSync(path.dirname(shortcutFile), { recursive: true, mode: 0o700 });
 const prefs = [`browser.download.dir=${downloadDir}`, 'browser.download.folderList=2', 'browser.download.useDownloadDir=true',
   'browser.download.always_ask_before_handling_new_types=false', 'network.proxy.type=1', 'network.proxy.http=127.0.0.1', 'network.proxy.http_port=8765', 'dom.security.https_first=false',
-  'dom.security.https_first_pbm=false'].flatMap((p) => ['--pref', p]);
+  'dom.security.https_first_pbm=false',
+  // Lets window.focus() select a tab: the run's stand-in for the user looking at a Claude tab.
+  'dom.disable_window_flip=false',
+  // The fresh test profile would stop at Firefox's first-run terms screen and wait for a click.
+  'termsofuse.bypassNotification=true', 'datareporting.policy.dataSubmissionPolicyBypassNotification=true'].flatMap((p) => ['--pref', p]);
 const webExt = spawn(`${root}node_modules/.bin/web-ext`, ['run', '--source-dir', `${root}extension`, '--no-reload', '--no-input', ...prefs,
-  '--firefox', process.env.FIREFOX ?? '/Applications/Firefox.app/Contents/MacOS/firefox'], { stdio: 'ignore' });
+  '--firefox', process.env.FIREFOX ?? '/Applications/Firefox.app/Contents/MacOS/firefox'], {
+  // The temporary profile goes under cifDir: some launchers (sandboxed shells) cannot let Firefox read the
+  // per-user temporary folder, and Firefox then stops at "Profile missing".
+  stdio: 'ignore', env: { ...process.env, TMPDIR: cifDir },
+});
 
 try {
   for (let i = 0; i < 120 && !listProfiles().length; i++) await sleep(250);
@@ -87,6 +98,15 @@ try {
     const t = textOf(await mcp.call('tabs_context_mcp', { createIfEmpty: true }));
     tabId = Number(/tabId (\d+)/.exec(t)[1]);
     assert.ok(tabId > 0, t);
+  });
+
+  await step("Claude's tab opens in the background of the user's window", async () => {
+    const js = (text) => mcp.call('javascript_tool', { action: 'javascript_exec', text, tabId });
+    await mcp.call('navigate', { url: `${B}/plain`, tabId });
+    assert.equal(first(await js('document.visibilityState')), 'hidden');
+    // How much Firefox throttles a background tab (reported, not asserted).
+    const t = first(await js('const t0 = performance.now(); for (let i = 0; i < 5; i++) await new Promise((r) => setTimeout(r, 40)); const t1 = performance.now(); await Promise.race([new Promise((r) => requestAnimationFrame(r)), new Promise((r) => setTimeout(r, 3000))]); `5 timers of 40 ms: ${Math.round(t1 - t0)} ms, one frame: ${Math.round(performance.now() - t1)} ms`'));
+    results.push(['INFO', 'background tab', t]);
   });
 
   await step('navigate (direct)', async () => {
@@ -216,6 +236,7 @@ try {
     ] });
     const t = textOf(b);
     assert.match(t, /^\[navigate\] Navigated to http:\/\/127\.0\.0\.1:8765\/plain\n\[computer:wait\] Waited for 0 seconds\n\[computer:screenshot\] Successfully captured/);
+    assert.match(b.content[0].text, /\/plain\n\[computer:wait\]/, 'consecutive item texts share one block, one per line');
     assert.ok(b.content.some((c) => c.type === 'image'));
     assert.match(t, /Tab Context:\n- Executed on tabId/);
     const bad = await mcp.call('browser_batch', { actions: [{ name: 'computer', input: { action: 'scroll_to', ref: 'ref_99999', tabId } }, { name: 'computer', input: { action: 'wait', duration: 0, tabId } }] });
@@ -277,6 +298,15 @@ try {
     const more = /button "Load more" \[(ref_\d+)\]/.exec(tree)[1];
     const t = textOf(await mcp.call('computer', { action: 'left_click', ref: more, action_summary: 'Loads more items', tabId }));
     assert.match(t, /New on the page:\nbutton "Loaded button" \[ref_\d+\]\nalert "Saved!" \[ref_\d+\]/);
+    // Page timers of a background tab run at most once a second: the report still waits for them.
+    const later = /button "Load later" \[(ref_\d+)\]/.exec(tree)[1];
+    assert.match(textOf(await mcp.call('computer', { action: 'left_click', ref: later, tabId })), /New on the page:\nbutton "Timer button"/);
+    // The timer wrappers exist only during an action, and a cleared timer does not hold the action.
+    assert.equal(first(await mcp.call('javascript_tool', { action: 'javascript_exec', text: 'setTimeout === window.nativeTimeout', tabId })), 'true');
+    const cancel = /button "Cancel later" \[(ref_\d+)\]/.exec(tree)[1];
+    const c0 = Date.now();
+    await mcp.call('computer', { action: 'left_click', ref: cancel, tabId });
+    assert.ok(Date.now() - c0 < 2500, `a cleared timer held the action for ${Date.now() - c0} ms`);
     const cursor = first(await mcp.call('javascript_tool', { action: 'javascript_exec', text: "document.querySelectorAll('[data-cif-ignore]').length", tabId }));
     assert.ok(Number(cursor) >= 2, 'indicator and cursor overlays are on the page');
   });
@@ -383,8 +413,17 @@ try {
     assert.match(first(await mcp.call('get_page_text', { tabId })), /^Title: Upload fixture/);
   });
 
-  await step('resize_window', async () => {
-    assert.match(textOf(await mcp.call('resize_window', { tabId, width: 900, height: 700 })), new RegExp(`^Successfully resized window containing tab ${tabId} to 900x700 pixels`));
+  await step('a tab opened by the page leaves the user on their tab', async () => {
+    await mcp.call('navigate', { url: `${B}/opener`, tabId });
+    assert.equal(first(await mcp.call('javascript_tool', { action: 'javascript_exec', text: 'document.visibilityState', tabId })), 'hidden', 'the opener works in the background (do not click the Claude tabs during the run)');
+    const ref = /(ref_\d+)/.exec(textOf(await mcp.call('find', { query: 'Open in a new tab link', tabId })))[1];
+    await mcp.call('computer', { action: 'left_click', ref, tabId });
+    await sleep(800);
+    const ids = [...textOf(await mcp.call('tabs_context_mcp')).matchAll(/"tabId":(\d+)/g)].map((m) => Number(m[1])).filter((id) => id !== tabId);
+    assert.equal(ids.length, 1, 'the new tab joins the session');
+    const state = first(await mcp.call('javascript_tool', { action: 'javascript_exec', text: 'document.visibilityState', tabId: ids[0] }));
+    assert.equal(state, 'hidden');
+    await mcp.call('tabs_close_mcp', { tabId: ids[0] });
   });
 
   await step('parallel calls of one session are serialized', async () => {
@@ -402,12 +441,24 @@ try {
     const t = Number(/tabId (\d+)/.exec(textOf(await other.call('tabs_context_mcp', { createIfEmpty: true })))[1]);
     await other.call('navigate', { url: `${B}/probe`, tabId: t });
     await other.call('computer', { action: 'left_click', coordinate: [20, 20], tabId: t });
-    await sleep(500);
-    const during = await probe();
+    // A background page reports at most once a second.
+    const until = async (ok) => { let p; for (let i = 0; i < 40 && !ok(p = await probe()); i++) await sleep(250); return p; };
+    const during = await until((p) => p.overlays >= 1 && p.alert === 1);
     assert.ok(during.overlays >= 1 && during.alert === 1, `while Claude works: ${JSON.stringify(during)}`);
+    // The user looks at this tab; a second one stays unseen.
+    await other.call('javascript_tool', { action: 'javascript_exec', text: 'window.focus()', tabId: t });
+    const unseen = Number(/Tab ID: (\d+)/.exec(textOf(await other.call('tabs_create_mcp')))[1]);
+    await other.call('navigate', { url: `${B}/bye`, tabId: unseen });
+    // A tab that waits for the user (login form) stays, although the user never opened it.
+    const waiting = Number(/Tab ID: (\d+)/.exec(textOf(await other.call('tabs_create_mcp')))[1]);
+    assert.match(textOf(await other.call('navigate', { url: `${B}/bye-login`, tabId: waiting })), /this page shows a login form/);
+    const byes = Number(await (await fetch(`${B}/api/byes`)).text());
     other.proc.kill();
-    await sleep(1500);
-    assert.deepEqual(await probe(), { overlays: 0, alert: 0 });
+    assert.deepEqual(await until((p) => p.overlays === 0 && p.alert === 0), { overlays: 0, alert: 0 });
+    const byesNow = async () => Number(await (await fetch(`${B}/api/byes`)).text());
+    for (let i = 0; i < 20 && await byesNow() === byes; i++) await sleep(250);
+    await sleep(500); // a wrongly closed second tab would beacon too
+    assert.equal(await byesNow(), byes + 1, 'only the unseen tab is closed, not the one waiting for the user');
   });
 
   await step('second session is isolated from the first', async () => {
@@ -416,6 +467,29 @@ try {
     const r = await other.call('get_page_text', { tabId });
     assert.ok(r.isError);
     other.proc.kill();
+  });
+
+  // Last: it moves the main tab to a window of its own.
+  await step("resize_window never resizes the user's window", async () => {
+    const t = textOf(await mcp.call('resize_window', { tabId, width: 900, height: 700 }));
+    assert.match(t, new RegExp(`^Successfully resized window containing tab ${tabId} to 900x700 pixels. The tab was moved to a window of its own`));
+  });
+
+  await step('a resized tab is still closed at session end; late redirects to a login page are flagged', async () => {
+    const other = mcpClient();
+    await other.rpc('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'e2e4', version: '0' } });
+    const t = Number(/tabId (\d+)/.exec(textOf(await other.call('tabs_context_mcp', { createIfEmpty: true })))[1]);
+    await other.call('navigate', { url: `${B}/actions`, tabId: t });
+    const ref = /button "Sign in later" \[(ref_\d+)\]/.exec(textOf(await other.call('read_page', { tabId: t, filter: 'interactive' })))[1];
+    assert.match(textOf(await other.call('computer', { action: 'left_click', ref, tabId: t })), /this page shows a login form/);
+    const r = Number(/Tab ID: (\d+)/.exec(textOf(await other.call('tabs_create_mcp')))[1]);
+    await other.call('navigate', { url: `${B}/bye`, tabId: r });
+    assert.match(textOf(await other.call('resize_window', { tabId: r, width: 800, height: 600 })), /moved to a window of its own/);
+    const byesNow = async () => Number(await (await fetch(`${B}/api/byes`)).text());
+    const byes = await byesNow();
+    other.proc.kill();
+    for (let i = 0; i < 20 && await byesNow() === byes; i++) await sleep(250);
+    assert.equal(await byesNow(), byes + 1, 'the resized tab, never seen, closes with its window');
   });
 
   mcp.proc.kill();
@@ -431,5 +505,6 @@ try {
 
 for (const r of results) console.log(r.join('  '));
 const failed = results.filter((r) => r[0] === 'FAIL').length;
-console.log(`\n${results.length - failed}/${results.length} passed`);
+const ran = results.filter((r) => r[0] !== 'INFO').length;
+console.log(`\n${ran - failed}/${ran} passed`);
 process.exit(failed ? 1 : 0);

@@ -3,7 +3,8 @@
 // read). The wrappers are exported into the page with exportFunction:
 // - alert/confirm/prompt are answered only inside an action window that the agent opens (around an action,
 //   or while navigate loads a page); at all other times the page's own dialogs work as usual;
-// - fetch/XHR started during an action window are counted, so the agent can wait for them;
+// - fetch/XHR started during an action window, and short timers set as it starts, are counted, so the agent
+//   can wait for them;
 // - console capture is switched on by the first read_console_messages call of a tab, like Chrome.
 // Installed in the top frame of session tabs at each commit, and in the frame of each action.
 // Page functions are always called through Reflect.apply of this world: the page's own apply could not
@@ -114,18 +115,75 @@ if (!globalThis.__cifHooks) {
     try { return Reflect.apply(orig, this, args); } catch (e) { done(); throw e; }
   });
 
+  // Short timers that the page sets as an action starts (debounce, delayed UI) count as in flight too: in a
+  // background tab they fire a second late, and the action's report waits for them. The wrappers exist only
+  // while an action runs (hookTimers from the agent's before, gone at close), so no page keeps them: after the
+  // extension shuts down, they would make every timer call of the page throw.
+  const timers = new Map(); // timer id -> done
+  let timerHooks = null; // [name, original, ours] while an action runs
+  let since = 0; // start of the current action
+  const hookTimers = () => {
+    since = Date.now();
+    if (timerHooks) return;
+    const orig = { setTimeout: page.setTimeout, clearTimeout: page.clearTimeout, clearInterval: page.clearInterval };
+    const opts = { allowCrossOriginArguments: true }; // arguments are only passed on
+    const clear = (name) => function (id) {
+      timers.get(id)?.();
+      timers.delete(id);
+      return Reflect.apply(orig[name], page, [id]);
+    };
+    const own = {
+      // Later timers (loops, polling) are not counted, so a busy page cannot hold every action at its cap.
+      setTimeout(fn, ms, ...rest) {
+        if (typeof fn !== 'function' || Number(ms) > 1000 || !answering() || Date.now() - since > 300) {
+          return Reflect.apply(orig.setTimeout, page, [fn, ms, ...rest]);
+        }
+        const done = track();
+        let id;
+        const run = exportFunction((...args) => { timers.delete(id); done(); return Reflect.apply(fn, page, args); }, page, opts);
+        id = Reflect.apply(orig.setTimeout, page, [run, ms, ...rest]);
+        timers.set(id, done);
+        return id;
+      },
+      clearTimeout: clear('clearTimeout'),
+      clearInterval: clear('clearInterval'), // timeouts and intervals share their ids
+    };
+    timerHooks = Object.keys(own).map((name) => {
+      exportFunction(own[name], page, { defineAs: name, ...opts });
+      return [name, orig[name], page[name]];
+    });
+  };
+  const unhookTimers = () => {
+    for (const [name, orig, mine] of timerHooks ?? []) if (page[name] === mine) page[name] = orig;
+    timerHooks = null;
+    for (const done of timers.values()) done();
+    timers.clear();
+  };
+
+  // The user's own click or key press: they are using this tab, so it stays theirs at session end. Listening
+  // from here, installed at commit before page scripts, the page cannot stop the event before it is seen.
+  const onInput = (e) => {
+    if (!e.isTrusted) return;
+    for (const t of ['pointerdown', 'keydown']) window.removeEventListener(t, onInput, true);
+    browser.runtime.sendMessage({ type: 'seen' }).catch(() => {});
+  };
+  for (const t of ['pointerdown', 'keydown']) window.addEventListener(t, onInput, true);
+
   globalThis.__cifHooks = {
     enableConsole,
     consoleOn: () => consoleOn,
     readConsole: () => buf.slice(),
     clearConsole: () => { buf.length = 0; },
     open(accept, text, ms = 15000) { policy = { active: true, accept: Boolean(accept), text: text == null ? null : String(text), until: Date.now() + ms }; },
-    close() { policy = { active: false, accept: false, text: null, until: 0 }; },
+    close() { policy = { active: false, accept: false, text: null, until: 0 }; unhookTimers(); },
+    hookTimers,
     inflight: (since) => requests.filter((r) => r.t >= since).length,
     takeDialogs: () => dialogs.splice(0),
     // Session over: the page gets its own functions back and nothing is captured any more.
     uninstall() {
       policy = { active: false, accept: false, text: null, until: 0 };
+      unhookTimers();
+      for (const t of ['pointerdown', 'keydown']) window.removeEventListener(t, onInput, true);
       consoleOn = false;
       for (const { obj, name, orig, mine } of installed) if (obj[name] === mine) obj[name] = orig;
       window.removeEventListener('error', onError);
