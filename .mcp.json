@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "firefox": {
+      "command": "node",
+      "args": [
+        "${CLAUDE_PLUGIN_ROOT}/host/cif.js",
+        "mcp"
+      ]
+    }
+  }
+}

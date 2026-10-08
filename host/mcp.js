@@ -10,7 +10,7 @@ import { listShortcuts } from './shortcuts.js';
 import { replCode } from './rewrite.js';
 import { lineDecoder } from './framing.js';
 import { CIF_DIR, listProfiles } from './paths.js';
-import { ensureNativeManifest, firefoxRunning, launchFirefox } from './install.js';
+import { ensureNativeManifest, firefoxRunning, launchFirefox, packagedXpi, newer } from './install.js';
 
 const VERSION = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url))).version;
 const TOOL_NAMES = new Set(TOOLS.map((t) => t.name));
@@ -29,16 +29,33 @@ function timeoutFor(name, input) {
   return 50000;
 }
 
+let offered = false; // the install prompt is shown at most once per session
+
+// Opens the packaged extension in Firefox, which shows its own install prompt (the user clicks Add).
+function offerExtension(reason) {
+  const xpi = packagedXpi();
+  if (!xpi || offered) return false;
+  offered = true;
+  try { launchFirefox(xpi.file); } catch { return false; }
+  return `Firefox is showing an install prompt for the Claude in Firefox extension (${reason}). Ask the user to click "Add" in Firefox, then try again.`;
+}
+
 // Firefox closed: open the user's normal Firefox (owner request: tools work without starting it by
-// hand) and wait for the extension to come online.
+// hand) and wait for the extension to come online. Missing or outdated extension: offer the packaged one.
 async function ensureBrowser() {
-  if (listProfiles().length) return;
-  if (!firefoxRunning()) {
+  let live = listProfiles();
+  if (!live.length && !firefoxRunning()) {
     launchFirefox();
-    for (let i = 0; i < 40 && !listProfiles().length; i++) await sleep(500);
+    for (let i = 0; i < 40 && !(live = listProfiles()).length; i++) await sleep(500);
   }
-  if (!listProfiles().length) {
-    throw new Error('Firefox is running but the Claude in Firefox extension is not connected. Install or enable the extension in Firefox (about:addons), then try again.');
+  if (!live.length) {
+    throw new Error(offerExtension('not installed yet')
+      || 'Firefox is running but the Claude in Firefox extension is not connected. Install or enable the extension in Firefox (about:addons), then try again.');
+  }
+  const xpi = packagedXpi();
+  if (xpi && live.every((p) => p.version && newer(xpi.version, p.version))) {
+    const msg = offerExtension(`update ${live[0].version} to ${xpi.version}`);
+    if (msg) process.stderr.write(`claude-in-firefox: ${msg}\n`); // the old version keeps working meanwhile
   }
 }
 

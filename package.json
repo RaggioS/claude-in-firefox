@@ -13,7 +13,9 @@
   "scripts": {
     "test": "node --test test/unit/*.test.js",
     "e2e": "node test/e2e/run.js",
-    "lint:ext": "web-ext lint --source-dir extension"
+    "lint:ext": "web-ext lint --source-dir extension",
+    "sign": "web-ext sign --source-dir extension --channel unlisted --artifacts-dir dist --api-key \"$AMO_JWT_ISSUER\" --api-secret \"$AMO_JWT_SECRET\"",
+    "build": "web-ext build --source-dir extension --artifacts-dir web-ext-artifacts --overwrite-dest"
   },
   "devDependencies": {
     "web-ext": "8.10.0"

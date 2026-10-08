@@ -74,7 +74,7 @@ function connect() {
     setTimeout(connect, backoff);
     backoff = Math.min(backoff * 2, 10000);
   });
-  port.postMessage({ type: 'hello', ...profile });
+  port.postMessage({ type: 'hello', ...profile, version: browser.runtime.getManifest().version });
 }
 
 function onHostMessage(msg) {

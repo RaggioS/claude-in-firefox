@@ -96,7 +96,7 @@ export function runNativeHost({ stdin = process.stdin, stdout = process.stdout, 
     fs.chmodSync(sock, 0o600);
     ino = fs.statSync(sock).ino;
     fs.writeFileSync(metaPath(profileId), JSON.stringify({
-      label: String(hello.label ?? 'Firefox').slice(0, 60), pid: process.pid, startedAt: Date.now(),
+      label: String(hello.label ?? 'Firefox').slice(0, 60), version: String(hello.version ?? '').slice(0, 20), pid: process.pid, startedAt: Date.now(),
     }), { mode: 0o600 });
     toExtension({ type: 'ready' });
   }
