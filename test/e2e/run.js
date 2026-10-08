@@ -1,7 +1,7 @@
 // End-to-end: temporary Firefox profile (web-ext) + extension + native host + MCP server over stdio.
-// Runs with a temporary CIF_DIR (sockets, host wrapper, shortcuts), points the native host manifest at this
-// checkout for the run and puts the user's manifest back afterwards. Closes Firefox when done.
-import { spawn } from 'node:child_process';
+// Runs with a temporary CIF_DIR (sockets, host wrapper, shortcuts), points the native host manifest (on Windows
+// also its registry entry) at this checkout for the run and puts the user's setup back afterwards. Closes Firefox when done.
+import { spawn, execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -9,15 +9,18 @@ import { fileURLToPath } from 'node:url';
 import assert from 'node:assert/strict';
 import { startFixtures } from './fixtures.js';
 
-// /tmp, not os.tmpdir(): socket paths must stay under the 104-byte limit of macOS.
-const cifDir = fs.mkdtempSync('/tmp/cif-e2e-');
+const win = process.platform === 'win32';
+// /tmp, not os.tmpdir(): socket paths must stay under the 104-byte limit of macOS. Windows uses a pipe.
+const cifDir = fs.mkdtempSync(win ? path.join(os.tmpdir(), 'cif-e2e-') : '/tmp/cif-e2e-');
 process.env.CIF_DIR = cifDir;
-const { ensureNativeManifest, manifestDir } = await import('../../host/install.js');
+const { ensureNativeManifest, manifestDir, findFirefox, nativeRegistration, setNativeRegistration } = await import('../../host/install.js');
 const { listProfiles } = await import('../../host/paths.js');
 const { SHORTCUTS_DIR } = await import('../../host/shortcuts.js');
 const manifestFile = path.join(manifestDir(), 'claude_in_firefox.json');
 let userManifest = null;
 try { userManifest = fs.readFileSync(manifestFile, 'utf8'); } catch {}
+// On Windows Firefox finds the manifest through the registry, which the run points at its own manifest.
+const userRegistration = win ? nativeRegistration() : null;
 
 const root = fileURLToPath(new URL('../..', import.meta.url));
 const B = 'http://127.0.0.1:8765';
@@ -60,6 +63,8 @@ async function step(name, fn) {
   catch (e) { results.push(['FAIL', name, e.message.replace(/\s+/g, ' ').slice(0, 400)]); }
 }
 
+const firefox = process.env.FIREFOX ?? findFirefox();
+if (!firefox) throw new Error('Firefox not found: set FIREFOX to the path of firefox.exe / the firefox binary.');
 const fixtures = await startFixtures();
 ensureNativeManifest();
 // Plain-http traffic to other hosts goes through the fixture server, which plays www.paypal.com (on the deny-list).
@@ -74,11 +79,12 @@ const prefs = [`browser.download.dir=${downloadDir}`, 'browser.download.folderLi
   'dom.disable_window_flip=false',
   // The fresh test profile would stop at Firefox's first-run terms screen and wait for a click.
   'termsofuse.bypassNotification=true', 'datareporting.policy.dataSubmissionPolicyBypassNotification=true'].flatMap((p) => ['--pref', p]);
-const webExt = spawn(`${root}node_modules/.bin/web-ext`, ['run', '--source-dir', `${root}extension`, '--no-reload', '--no-input', ...prefs,
-  '--firefox', process.env.FIREFOX ?? '/Applications/Firefox.app/Contents/MacOS/firefox'], {
+// Node runs web-ext directly: .bin/web-ext is a shell script (a .cmd shim on Windows).
+const webExt = spawn(process.execPath, [path.join(root, 'node_modules/web-ext/bin/web-ext.js'), 'run', '--source-dir', `${root}extension`, '--no-reload', '--no-input', ...prefs,
+  '--firefox', firefox], {
   // The temporary profile goes under cifDir: some launchers (sandboxed shells) cannot let Firefox read the
   // per-user temporary folder, and Firefox then stops at "Profile missing".
-  stdio: 'ignore', env: { ...process.env, TMPDIR: cifDir },
+  stdio: 'ignore', env: { ...process.env, ...(win ? { TEMP: cifDir, TMP: cifDir } : { TMPDIR: cifDir }) },
 });
 
 try {
@@ -504,11 +510,14 @@ try {
 
   mcp.proc.kill();
 } finally {
-  webExt.kill('SIGINT');
+  // On Windows kill() ends web-ext only: take Firefox (its child) down with it.
+  if (win) try { execFileSync('taskkill', ['/PID', String(webExt.pid), '/T', '/F'], { stdio: 'ignore' }); } catch {}
+  else webExt.kill('SIGINT');
   fixtures.close();
   await sleep(1000);
-  fs.rmSync(downloadDir, { recursive: true, force: true });
-  fs.rmSync(cifDir, { recursive: true, force: true });
+  fs.rmSync(downloadDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 500 });
+  fs.rmSync(cifDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 500 });
+  if (win) setNativeRegistration(userRegistration);
   if (userManifest == null) fs.rmSync(manifestFile, { force: true });
   else fs.writeFileSync(manifestFile, userManifest);
 }
