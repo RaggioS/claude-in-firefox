@@ -1,5 +1,84 @@
 # claude-in-firefox
 
-Firefox counterpart of Claude in Chrome for Claude Code: a Firefox extension, a native messaging host and an MCP server that expose the same browser tools (`mcp__claude-in-firefox__*`) in your everyday, logged-in Firefox profile.
+Claude in Chrome, for Firefox. A Claude Code plugin made of a Firefox extension, a native messaging host and
+an MCP server. Claude Code gets the same browser tools as Claude in Chrome (`mcp__plugin_firefox-browser_firefox__*`:
+same tool names, inputs and result texts) and uses them in your everyday, logged-in Firefox profile. No debugging mode
+and no separate profile are needed.
 
-Work in progress.
+## Install
+
+You need Firefox 156 or later, Node 20 or later, and macOS or Linux.
+
+```
+/plugin marketplace add RaggioS/claude-in-firefox
+/plugin install firefox-browser@firefox-browser
+```
+
+Then ask Claude Code to do something in the browser. On the first call the plugin:
+
+1. registers its native messaging host with Firefox;
+2. starts Firefox if it is closed;
+3. opens the signed extension in Firefox, which shows an install prompt. Click **Add**.
+
+That is all. Run `node <plugin dir>/host/cif.js doctor` to check the setup.
+
+## How it works
+
+```
+Claude Code ──stdio──▶ MCP server (one per session)
+                         │ unix socket in ~/.claude-in-firefox (0700)
+                         ▼
+                    native host (started by Firefox)
+                         │ native messaging
+                         ▼
+                    Firefox extension ──▶ your tabs
+```
+
+- Claude works in its own unfocused window and an orange **Claude** tab group. Your own tabs are never
+  touched. Each Claude Code session has its own group.
+- An orange frame with a **Stop** button marks the tabs Claude works in. An orange cursor shows each click
+  and each piece of typing. The toolbar button shows the active sessions and a timeline of recent actions,
+  and has **Pause** and **Stop** buttons.
+- Pause and Stop hold every session, including ones that start later, and Firefox restarts too. Stop also
+  ends the sessions. Only **Resume** in the toolbar button lets Claude use Firefox again.
+- A session ends when Claude Code exits, after 15 minutes without activity, or when you press Stop. Its tabs
+  are then ungrouped and returned to you, with Claude's frame, cursor and page hooks removed. Nothing runs in
+  your tabs outside a session.
+
+## Privacy and safety
+
+- Deny-list: by default, password managers, Google, Microsoft and Apple account pages, PayPal and major
+  Italian banks. You can edit it in the extension options. Claude cannot open, read, capture or record these
+  sites, including when they are embedded in another page.
+- Pages that need you are flagged: login forms, CAPTCHAs and payment forms. Claude is told to ask you, the
+  Claude window flashes and a notification is shown. These pages are never recorded.
+- The audit log keeps the tool, the action and Claude's own summary. It never stores typed text.
+- In network logs, header values outside a short allow-list are redacted, as are secret-looking query
+  values.
+- `file_upload` only reads files from the session's working folder, Claude's private temporary folder, the
+  screenshots saved with `save_to_disk` or folders you list in `CIF_UPLOAD_DIRS`. It never reads hidden or
+  credential files, or files that contain private keys.
+- There are no network listeners and no telemetry. Any process running as your user can reach the socket
+  directory, the same as with Claude in Chrome's native host.
+
+## Additions over Claude in Chrome
+
+- Clicks, typing and key presses wait for the page to settle. They then report what changed (new controls,
+  dialogs, navigation), so fewer screenshots are needed.
+- Page dialogs never block: they are dismissed, or accepted with `dialog: "accept"`.
+- `computer` screenshot and zoom accept `copy_to_clipboard: true`.
+- `gif_creator` with `format: "webm"` records a real-time video. Exports go to Downloads.
+- `list_downloads` lists the files your session's tabs downloaded.
+- `read_page` accepts `grep` and `ignore_selectors`. `read_network_requests` accepts `include_headers`.
+
+`docs/chrome-parity.md` lists every result format.
+
+## Development
+
+```
+npm install          # web-ext only
+npm test             # unit tests
+npm run e2e          # temporary Firefox profile + fixture server, every tool end to end
+npm run lint:ext
+AMO_JWT_ISSUER=... AMO_JWT_SECRET=... npm run sign   # signed XPI in dist/ (unlisted AMO channel)
+```

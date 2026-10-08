@@ -1,0 +1,14 @@
+{
+  "name": "firefox-browser",
+  "owner": {
+    "name": "RaggioS"
+  },
+  "plugins": [
+    {
+      "name": "firefox-browser",
+      "source": "./",
+      "description": "Claude in Chrome for Firefox: browser tools for Claude Code in your everyday Firefox profile."
+    }
+  ],
+  "description": "Claude in Chrome for Firefox: browser tools for Claude Code in your everyday Firefox profile."
+}

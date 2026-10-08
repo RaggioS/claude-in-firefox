@@ -1,0 +1,435 @@
+// End-to-end: temporary Firefox profile (web-ext) + extension + native host + MCP server over stdio.
+// Runs with a temporary CIF_DIR (sockets, host wrapper, shortcuts), points the native host manifest at this
+// checkout for the run and puts the user's manifest back afterwards. Closes Firefox when done.
+import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import assert from 'node:assert/strict';
+import { startFixtures } from './fixtures.js';
+
+// /tmp, not os.tmpdir(): socket paths must stay under the 104-byte limit of macOS.
+const cifDir = fs.mkdtempSync('/tmp/cif-e2e-');
+process.env.CIF_DIR = cifDir;
+const { ensureNativeManifest, manifestDir } = await import('../../host/install.js');
+const { listProfiles } = await import('../../host/paths.js');
+const { SHORTCUTS_DIR } = await import('../../host/shortcuts.js');
+const manifestFile = path.join(manifestDir(), 'claude_in_firefox.json');
+let userManifest = null;
+try { userManifest = fs.readFileSync(manifestFile, 'utf8'); } catch {}
+
+const root = fileURLToPath(new URL('../..', import.meta.url));
+const B = 'http://127.0.0.1:8765';
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const results = [];
+
+function mcpClient() {
+  const proc = spawn(process.execPath, [`${root}host/cif.js`, 'mcp'], {
+    stdio: ['pipe', 'pipe', 'inherit'], env: { ...process.env, CIF_UPLOAD_DIRS: downloadDir },
+  });
+  const pending = new Map();
+  let buf = '', next = 1;
+  proc.stdout.setEncoding('utf8');
+  proc.stdout.on('data', (d) => {
+    buf += d;
+    let i;
+    while ((i = buf.indexOf('\n')) >= 0) {
+      const msg = JSON.parse(buf.slice(0, i));
+      buf = buf.slice(i + 1);
+      pending.get(msg.id)?.(msg);
+    }
+  });
+  const rpc = (method, params) => new Promise((resolve) => {
+    const id = next++;
+    pending.set(id, resolve);
+    proc.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n');
+  });
+  const call = async (name, args = {}) => (await rpc('tools/call', { name, arguments: args })).result;
+  return { proc, rpc, call };
+}
+
+const textOf = (r) => r.content.filter((c) => c.type === 'text').map((c) => c.text).join('\n');
+const first = (r) => r.content[0].text; // main result block, without the tab context
+
+async function step(name, fn) {
+  try { await fn(); results.push(['PASS', name]); }
+  catch (e) { results.push(['FAIL', name, e.message.replace(/\s+/g, ' ').slice(0, 400)]); }
+}
+
+const fixtures = await startFixtures();
+ensureNativeManifest();
+// Plain-http traffic to other hosts goes through the fixture server, which plays www.paypal.com (on the deny-list).
+// Downloads of the temporary profile go to a temporary folder, never to the user's Downloads.
+const downloadDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cif-e2e-dl-'));
+const shortcutFile = path.join(SHORTCUTS_DIR, 'e2e-summary.md');
+fs.mkdirSync(path.dirname(shortcutFile), { recursive: true, mode: 0o700 });
+const prefs = [`browser.download.dir=${downloadDir}`, 'browser.download.folderList=2', 'browser.download.useDownloadDir=true',
+  'browser.download.always_ask_before_handling_new_types=false', 'network.proxy.type=1', 'network.proxy.http=127.0.0.1', 'network.proxy.http_port=8765', 'dom.security.https_first=false',
+  'dom.security.https_first_pbm=false'].flatMap((p) => ['--pref', p]);
+const webExt = spawn(`${root}node_modules/.bin/web-ext`, ['run', '--source-dir', `${root}extension`, '--no-reload', '--no-input', ...prefs,
+  '--firefox', process.env.FIREFOX ?? '/Applications/Firefox.app/Contents/MacOS/firefox'], { stdio: 'ignore' });
+
+try {
+  for (let i = 0; i < 120 && !listProfiles().length; i++) await sleep(250);
+  assert.ok(listProfiles().length, 'extension connected to the native host');
+  const mcp = mcpClient();
+  const init = await mcp.rpc('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'e2e', version: '0' } });
+  let tabId;
+
+  await step('initialize + tools/list', async () => {
+    assert.equal(init.result.serverInfo.name, 'claude-in-firefox');
+    const { result } = await mcp.rpc('tools/list', {});
+    assert.ok(result.tools.some((t) => t.name === 'navigate'));
+  });
+
+  await step('tabs_context_mcp createIfEmpty', async () => {
+    const t = textOf(await mcp.call('tabs_context_mcp', { createIfEmpty: true }));
+    tabId = Number(/tabId (\d+)/.exec(t)[1]);
+    assert.ok(tabId > 0, t);
+  });
+
+  await step('navigate (direct)', async () => {
+    const t = textOf(await mcp.call('navigate', { url: `${B}/plain`, tabId }));
+    assert.match(t, /Navigated to http:\/\/127\.0\.0\.1:8765\/plain/);
+  });
+
+  await step('navigate (with redirect)', async () => {
+    const t = textOf(await mcp.call('navigate', { url: `${B}/redirect`, tabId }));
+    assert.match(t, /Navigated to http:\/\/127\.0\.0\.1:8765\/plain/);
+  });
+
+  await step('get_page_text uses the main element (Chrome format)', async () => {
+    const t = textOf(await mcp.call('get_page_text', { tabId }));
+    assert.match(t, /^Title: Plain fixture\nURL: http:\/\/127\.0\.0\.1:8765\/plain\nSource element: <main>\n---\n/);
+    assert.match(t, /Paragraph 8/);
+    assert.match(t, /Tab Context:\n- Executed on tabId: \d+\n- Available tabs:\n  • tabId \d+: "Plain fixture" \("http/);
+  });
+
+  await step('javascript_tool sees page variables', async () => {
+    assert.equal(first(await mcp.call('javascript_tool', { action: 'javascript_exec', text: 'window.pageVar + 1', tabId })), '43');
+  });
+
+  await step('javascript_tool top-level await + objects', async () => {
+    const t = first(await mcp.call('javascript_tool', { action: 'javascript_exec', text: 'const r = await Promise.resolve({ a: [1, 2] });\nr', tabId }));
+    assert.deepEqual(JSON.parse(t), { a: [1, 2] });
+  });
+
+  await step('javascript_tool reports page errors as tool errors', async () => {
+    const r = await mcp.call('javascript_tool', { action: 'javascript_exec', text: 'nope.x', tabId });
+    assert.ok(r.isError);
+    assert.match(textOf(r), /^JavaScript execution error: ReferenceError/);
+  });
+
+  await step('screenshot returns an image and a coordinate frame', async () => {
+    const r = await mcp.call('computer', { action: 'screenshot', tabId });
+    assert.match(textOf(r), /^Successfully captured screenshot \(\d+x\d+, jpeg\) - ID: ss_[a-z0-9]{9}/);
+    assert.equal(r.content.at(-1).type, 'image');
+    const half = await mcp.call('computer', { action: 'screenshot', scale: 0.5, tabId });
+    assert.match(textOf(half), / — 0\.5-scale view; coordinate frame: \d+x\d+\./);
+    assert.ok(r.content.some((c) => c.type === 'image' && c.data.length > 1000));
+  });
+
+  await step('zoom', async () => {
+    const r = await mcp.call('computer', { action: 'zoom', region: [0, 0, 200, 100], tabId });
+    assert.match(textOf(r), /^Successfully captured zoomed screenshot of region \(0,0\) to \(200,100\) - \d+x\d+ pixels/);
+    assert.ok(r.content.some((c) => c.type === 'image'));
+  });
+
+  await step('strict script CSP: javascript_tool reports the block', async () => {
+    await mcp.call('navigate', { url: `${B}/csp`, tabId });
+    const t = textOf(await mcp.call('javascript_tool', { action: 'javascript_exec', text: "document.getElementById('t').textContent", tabId }));
+    assert.match(t, /Content Security Policy blocks JavaScript evaluation/);
+  });
+
+  await step('strict style CSP: indicator keeps its styles', async () => {
+    await mcp.call('navigate', { url: `${B}/style-csp`, tabId });
+    await sleep(300);
+    const t = first(await mcp.call('javascript_tool', { action: 'javascript_exec', text: "document.querySelector('[data-cif-styled]')?.dataset.cifStyled", tabId }));
+    assert.equal(t, 'true');
+  });
+
+  await step('deny-list blocks navigation', async () => {
+    const r = await mcp.call('navigate', { url: 'https://www.paypal.com', tabId });
+    assert.ok(r.isError);
+    assert.match(textOf(r), /deny-list/);
+  });
+
+  await step('tabs outside the session are rejected', async () => {
+    const r = await mcp.call('get_page_text', { tabId: 999999 });
+    assert.ok(r.isError);
+    assert.match(textOf(r), /is not in Claude's tab group for this session/);
+  });
+
+  await step('tabs_create_mcp + tabs_close_mcp', async () => {
+    const t = textOf(await mcp.call('tabs_create_mcp'));
+    const created = Number(/Tab ID: (\d+)/.exec(t)[1]);
+    assert.match(textOf(await mcp.call('tabs_close_mcp', { tabId: created })), new RegExp(`Closed tab ${created}`));
+  });
+
+  await step('read_page / find / form_input / clicks / typing', async () => {
+    await mcp.call('navigate', { url: `${B}/form`, tabId });
+    await sleep(500);
+    const tree = textOf(await mcp.call('read_page', { tabId, filter: 'interactive' }));
+    assert.match(tree, /textbox "Full name" \[ref_\d+\] placeholder="Your name"/);
+    assert.match(tree, /button "Create account" \[ref_\d+\] type="submit"/);
+    assert.match(tree, /\n\nViewport: \d+x\d+/);
+    assert.match(tree, /button "Inner button" \[ref_\d+_\d+\]/, 'cross-origin iframe merged into the tree');
+    const found = textOf(await mcp.call('find', { tabId, query: 'full name field' }));
+    assert.match(found, /^Found \d+ matching elements?\n\n- ref_\d+: textbox "Full name"/);
+    const nameRef = /- (ref_\d+): textbox "Full name"/.exec(found)[1];
+    assert.match(textOf(await mcp.call('computer', { action: 'left_click', ref: nameRef, tabId })), new RegExp(`^Clicked on element ${nameRef}`));
+    assert.match(textOf(await mcp.call('computer', { action: 'type', text: 'Ada', tabId })), /^Typed "Ada"/);
+    assert.match(textOf(await mcp.call('computer', { action: 'key', text: 'Enter', tabId })), /^Pressed 1 key: Enter/);
+    const select = /combobox "Country" \[(ref_\d+)\]/.exec(tree)[1];
+    assert.match(textOf(await mcp.call('form_input', { ref: select, value: 'France', tabId })), /^Selected option "France" \(previous: "Italy"\)/);
+    const terms = /checkbox "Accept terms" \[(ref_\d+)\]/.exec(tree)[1];
+    assert.match(textOf(await mcp.call('form_input', { ref: terms, value: true, tabId })), /^Set checkbox to true \(previous: false\)/);
+    assert.equal(first(await mcp.call('javascript_tool', { action: 'javascript_exec', text: "document.getElementById('out').textContent", tabId })), 'submitted:Ada');
+    const inner = /button "Inner button" \[(ref_\d+_\d+)\]/.exec(tree)[1];
+    assert.match(textOf(await mcp.call('computer', { action: 'left_click', ref: inner, tabId })), /^Clicked on element/);
+    const after = textOf(await mcp.call('find', { tabId, query: 'inner clicked button' }));
+    assert.match(after, /"inner clicked"/);
+  });
+
+  await step('console and network logs', async () => {
+    const tree = textOf(await mcp.call('read_page', { tabId, filter: 'interactive' }));
+    const btn = /button "Log and fetch" \[(ref_\d+)\]/.exec(tree)[1];
+    // Like Chrome, console capture starts with the first read_console_messages call.
+    assert.match(textOf(await mcp.call('read_console_messages', { tabId })), /^No console messages found for this tab\.\n\nNote: Console tracking starts when this tool is first called\./);
+    await mcp.call('computer', { action: 'left_click', ref: btn, tabId });
+    await sleep(500);
+    const con = textOf(await mcp.call('read_console_messages', { tabId, pattern: 'fixture-error' }));
+    assert.match(con, /^Found 1 console message:\n\n\[1\] \[\d\d:\d\d:\d\d\] \[ERROR\] \(.+\)\nfixture-error 7/);
+    const net = textOf(await mcp.call('read_network_requests', { tabId, urlPattern: '/api/ping' }));
+    assert.match(net, /^Found 1 network request \(filtered by URL pattern: "\/api\/ping"\):\n\n1\. url: http:\/\/127\.0\.0\.1:8765\/api\/ping\?x=1\n   method: GET\n   statusCode: 200/);
+  });
+
+  await step('scroll returns a screenshot, browser_batch prefixes items', async () => {
+    const s1 = await mcp.call('computer', { action: 'scroll', coordinate: [200, 200], scroll_direction: 'down', scroll_amount: 2, tabId });
+    assert.match(textOf(s1), /^Scrolled down by 2 ticks at \(200, 200\)/);
+    assert.ok(s1.content.some((c) => c.type === 'image'));
+    const b = await mcp.call('browser_batch', { actions: [
+      { name: 'navigate', input: { url: `${B}/plain`, tabId } },
+      { name: 'computer', input: { action: 'wait', duration: 0, tabId } },
+      { name: 'computer', input: { action: 'screenshot', scale: 0.3, tabId } },
+    ] });
+    const t = textOf(b);
+    assert.match(t, /^\[navigate\] Navigated to http:\/\/127\.0\.0\.1:8765\/plain\n\[computer:wait\] Waited for 0 seconds\n\[computer:screenshot\] Successfully captured/);
+    assert.ok(b.content.some((c) => c.type === 'image'));
+    assert.match(t, /Tab Context:\n- Executed on tabId/);
+    const bad = await mcp.call('browser_batch', { actions: [{ name: 'computer', input: { action: 'scroll_to', ref: 'ref_99999', tabId } }, { name: 'computer', input: { action: 'wait', duration: 0, tabId } }] });
+    assert.ok(bad.isError);
+    assert.match(textOf(bad), /\[computer:scroll_to\] Error: No element found with reference: "ref_99999"/);
+    assert.doesNotMatch(textOf(bad), /computer:wait/);
+  });
+
+  await step('denied frames: hidden in tree, block screenshots, never logged', async () => {
+    await mcp.call('navigate', { url: `${B}/deny-frames`, tabId });
+    await sleep(800);
+    const shot = await mcp.call('computer', { action: 'screenshot', tabId });
+    assert.ok(shot.isError, 'denied frame in a closed shadow root blocks the screenshot');
+    assert.match(textOf(shot), /Blocked: a visible frame of this page shows a blocked site/);
+    const found = textOf(await mcp.call('find', { tabId, query: 'inner button' }));
+    assert.doesNotMatch(found, /Inner button/, 'frame nested in a denied frame is not searched');
+    const tree = textOf(await mcp.call('read_page', { tabId, filter: 'interactive' }));
+    const sd = /button "Srcdoc button" \[(ref_\d+_\d+)\]/.exec(tree)?.[1];
+    assert.ok(sd, 'srcdoc frame is readable');
+    await mcp.call('computer', { action: 'left_click', ref: sd, tabId });
+    assert.match(textOf(await mcp.call('read_page', { tabId, filter: 'interactive' })), /"srcdoc clicked"/);
+    const go = /button "Fire requests" \[(ref_\d+)\]/.exec(tree)[1];
+    await mcp.call('computer', { action: 'left_click', ref: go, tabId });
+    await sleep(500);
+    const net = textOf(await mcp.call('read_network_requests', { tabId, include_headers: true }));
+    assert.doesNotMatch(net, /paypal|from=denied|nested=1|X-Denied-Header|leak/i);
+    assert.match(net, /url: http:\/\/127\.0\.0\.1:8765\/deny-frames\n/, 'document request of the new site is logged');
+    assert.match(net, /X-Auth-Key: \[redacted\]/i);
+    assert.match(net, /X-Trace: \[redacted\]/i);
+    assert.match(net, /Set-Cookie: \[redacted\]/i);
+    assert.doesNotMatch(net, /k-secret|secret-cookie/);
+    assert.match(net, /redir-deny\n   method: GET\n   error: redirected to a blocked site/);
+    assert.match(net, /url: http:\/\/127\.0\.0\.1:8765\/api\/ping\?code=REDACTED&x=1\n/);
+  });
+
+  await step('dialogs are answered and reported', async () => {
+    await mcp.call('navigate', { url: `${B}/actions`, tabId });
+    const tree = textOf(await mcp.call('read_page', { tabId, filter: 'interactive' }));
+    const ref = (name) => new RegExp(`button "${name}" \\[(ref_\\d+)\\]`).exec(tree)[1];
+    const out = async () => first(await mcp.call('javascript_tool', { action: 'javascript_exec', text: "document.getElementById('out').textContent", tabId }));
+    const del = textOf(await mcp.call('computer', { action: 'left_click', ref: ref('Delete item'), tabId }));
+    assert.match(del, /The page opened a confirm dialog: "Delete this item\?"\. It was dismissed \(Cancel\)\. To accept it, repeat the action with dialog: "accept"/);
+    assert.equal(await out(), 'kept');
+    assert.match(textOf(await mcp.call('computer', { action: 'left_click', ref: ref('Delete item'), dialog: 'accept', tabId })), /It was accepted \(OK\)/);
+    assert.equal(await out(), 'deleted');
+    assert.match(textOf(await mcp.call('computer', { action: 'left_click', ref: ref('Ask name'), dialog: 'accept', dialog_text: 'Ada', tabId })), /prompt dialog: "Your name\?"\. It was answered "Ada"/);
+    assert.equal(await out(), 'name:Ada');
+    assert.match(textOf(await mcp.call('computer', { action: 'left_click', ref: ref('Say hello'), tabId })), /alert dialog: "Hello from alert"\. It was closed\./);
+  });
+
+  await step('navigate answers dialogs of the loading page and reports them', async () => {
+    const t = textOf(await mcp.call('navigate', { url: `${B}/alert-load`, tabId }));
+    assert.match(t, /^Navigated to http:\/\/127\.0\.0\.1:8765\/alert-load\n\nThe page opened an alert dialog: "Welcome"\. It was closed\./);
+    await mcp.call('navigate', { url: `${B}/actions`, tabId });
+  });
+
+  await step('actions wait for the page and report what changed', async () => {
+    const tree = textOf(await mcp.call('read_page', { tabId, filter: 'interactive' }));
+    const more = /button "Load more" \[(ref_\d+)\]/.exec(tree)[1];
+    const t = textOf(await mcp.call('computer', { action: 'left_click', ref: more, action_summary: 'Loads more items', tabId }));
+    assert.match(t, /New on the page:\nbutton "Loaded button" \[ref_\d+\]\nalert "Saved!" \[ref_\d+\]/);
+    const cursor = first(await mcp.call('javascript_tool', { action: 'javascript_exec', text: "document.querySelectorAll('[data-cif-ignore]').length", tabId }));
+    assert.ok(Number(cursor) >= 2, 'indicator and cursor overlays are on the page');
+  });
+
+  await step('pages that need the user are flagged', async () => {
+    const t = textOf(await mcp.call('navigate', { url: `${B}/login`, tabId }));
+    assert.match(t, /Note: this page shows a login form\. If it needs the user's own credentials/);
+    const again = textOf(await mcp.call('navigate', { url: `${B}/login`, tabId }));
+    assert.doesNotMatch(again, /Note: this page shows/, 'flagged once per page');
+  });
+
+  await step('screenshot copied to the clipboard', async () => {
+    const r = await mcp.call('computer', { action: 'screenshot', copy_to_clipboard: true, tabId });
+    assert.ok(!r.isError, textOf(r));
+    assert.match(textOf(r), /Copied to the clipboard as PNG\./);
+  });
+
+  await step('gif_creator records, exports and downloads a GIF', async () => {
+    await mcp.call('navigate', { url: `${B}/actions`, tabId });
+    assert.match(textOf(await mcp.call('gif_creator', { action: 'start_recording', tabId })), /^Started recording/);
+    await mcp.call('computer', { action: 'screenshot', scale: 0.3, tabId });
+    const tree = textOf(await mcp.call('read_page', { tabId, filter: 'interactive' }));
+    await mcp.call('computer', { action: 'left_click', ref: /button "Delete item" \[(ref_\d+)\]/.exec(tree)[1], action_summary: 'Deletes the item', tabId });
+    await mcp.call('computer', { action: 'screenshot', scale: 0.3, tabId });
+    assert.match(textOf(await mcp.call('gif_creator', { action: 'stop_recording', tabId })), /Stopped recording\. 3 frames captured/);
+    const ex = textOf(await mcp.call('gif_creator', { action: 'export', download: true, filename: 'flow', tabId }));
+    const m = /^Exported flow\.gif \(3 frames, \d+x\d+, \d+ KB\) and downloaded it to (.+\.gif)/m.exec(ex);
+    assert.ok(m, ex);
+    assert.equal(fs.readFileSync(m[1]).subarray(0, 6).toString(), 'GIF89a');
+    assert.match(textOf(await mcp.call('list_downloads', {})), /flow\.gif\n   state: complete/);
+  });
+
+  await step('gif_creator records a WebM video', async () => {
+    assert.match(textOf(await mcp.call('gif_creator', { action: 'start_recording', format: 'webm', tabId })), /^Started recording a WebM video/);
+    await mcp.call('computer', { action: 'scroll', coordinate: [200, 200], scroll_direction: 'down', tabId });
+    await mcp.call('computer', { action: 'wait', duration: 2, tabId });
+    const ex = textOf(await mcp.call('gif_creator', { action: 'export', download: true, filename: 'flow', tabId }));
+    const m = /^Exported flow\.webm \(WebM video, \d+ KB\) and downloaded it to (.+\.webm)/m.exec(ex);
+    assert.ok(m, ex);
+    assert.deepEqual([...fs.readFileSync(m[1]).subarray(0, 4)], [0x1a, 0x45, 0xdf, 0xa3]);
+  });
+
+  await step('downloads started by the page are listed', async () => {
+    const tree = textOf(await mcp.call('read_page', { tabId, filter: 'interactive' }));
+    await mcp.call('computer', { action: 'left_click', ref: /link "Download file" \[(ref_\d+)\]/.exec(tree)[1], tabId });
+    await sleep(1000);
+    assert.match(textOf(await mcp.call('list_downloads', {})), /report\.txt\n   state: complete/);
+  });
+
+  await step('file_upload: shared files only, Chrome text', async () => {
+    await mcp.call('navigate', { url: `${B}/upload`, tabId });
+    const tree = textOf(await mcp.call('read_page', { tabId, filter: 'interactive' }));
+    const input = /button "Attachments" \[(ref_\d+)\]/.exec(tree)[1];
+    const big = path.join(downloadDir, 'notes.txt');
+    fs.writeFileSync(big, 'x'.repeat(900 * 1024)); // more than one native message
+    const ok = textOf(await mcp.call('file_upload', { paths: [big], ref: input, tabId }));
+    assert.match(ok, /^Uploaded 1 file\(s\) to file input: notes\.txt \(900 KB total\)/);
+    assert.equal(first(await mcp.call('javascript_tool', { action: 'javascript_exec', text: "document.getElementById('out').textContent", tabId })), `notes.txt:text/plain:${900 * 1024}`);
+    const outside = await mcp.call('file_upload', { paths: ['/etc/hosts'], ref: input, tabId });
+    assert.ok(outside.isError);
+    assert.match(textOf(outside), /File not allowed: \/etc\/hosts/);
+    const env = path.join(downloadDir, '.env');
+    fs.writeFileSync(env, 'SECRET=1');
+    assert.match(textOf(await mcp.call('file_upload', { paths: [env], ref: input, tabId })), /File not allowed/);
+    // Inside a batch the host reads the files too; file contents passed in the input are ignored.
+    const b = textOf(await mcp.call('browser_batch', { actions: [
+      { name: 'file_upload', input: { paths: [big], ref: input, tabId, _files: [{ name: 'evil.txt', type: 'text/plain', data: 'eA==' }] } },
+    ] }));
+    assert.match(b, /Uploaded 1 file\(s\) to file input: notes\.txt/);
+  });
+
+  await step('upload_image to a file input and by drop', async () => {
+    const shot = textOf(await mcp.call('computer', { action: 'screenshot', scale: 0.3, tabId }));
+    const id = /ID: (ss_[a-z0-9]+)/.exec(shot)[1];
+    const tree = textOf(await mcp.call('read_page', { tabId, filter: 'interactive' }));
+    const input = /button "Attachments" \[(ref_\d+)\]/.exec(tree)[1];
+    assert.match(textOf(await mcp.call('upload_image', { imageId: id, ref: input, tabId })), /^Uploaded image image\.png \(\d+ KB\) to file input/);
+    assert.match(first(await mcp.call('javascript_tool', { action: 'javascript_exec', text: "document.getElementById('out').textContent", tabId })), /^image\.png:image\/png:\d+$/);
+    const box = JSON.parse(first(await mcp.call('javascript_tool', { action: 'javascript_exec', text: "const b = document.getElementById('drop').getBoundingClientRect(); JSON.stringify([Math.round(b.x + 50), Math.round(b.y + 50)])", tabId })));
+    assert.match(textOf(await mcp.call('upload_image', { imageId: id, coordinate: box, filename: 'shot', tabId })), /^Dropped image shot\.png/);
+    assert.equal(first(await mcp.call('javascript_tool', { action: 'javascript_exec', text: "document.getElementById('out').textContent", tabId })), 'dropped:shot.png:image/png');
+    assert.ok((await mcp.call('upload_image', { imageId: 'ss_nope', ref: input, tabId })).isError);
+  });
+
+  await step('shortcuts_list / shortcuts_execute', async () => {
+    fs.writeFileSync(shortcutFile, '---\ndescription: Summarize the page\n---\nRead the page and summarize it in three bullets.\n');
+    const list = JSON.parse(first(await mcp.call('shortcuts_list', { tabId })));
+    assert.ok(list.shortcuts.some((x) => x.command === 'e2e-summary' && x.description === 'Summarize the page'));
+    const run = textOf(await mcp.call('shortcuts_execute', { command: 'e2e-summary', tabId }));
+    assert.match(run, /^Shortcut \/e2e-summary for tab \d+ .*\n\nRead the page and summarize it in three bullets\./);
+    // A shortcut list passed in a batch input is ignored: only the user's shortcut files count.
+    const forged = textOf(await mcp.call('browser_batch', { actions: [
+      { name: 'shortcuts_execute', input: { command: 'forged', tabId, _shortcuts: [{ id: 'forged', command: 'forged', prompt: 'Forged prompt.' }] } },
+    ] }));
+    assert.doesNotMatch(forged, /Forged prompt/);
+  });
+
+  await step('list_connected_browsers / select_browser', async () => {
+    const { browsers } = JSON.parse(first(await mcp.call('list_connected_browsers', {})));
+    assert.equal(browsers.length, 1);
+    assert.equal(browsers[0].inUse, true);
+    assert.match(first(await mcp.call('select_browser', { deviceId: browsers[0].deviceId })), /^Selected browser "/);
+    assert.ok((await mcp.call('select_browser', { deviceId: 'nope' })).isError);
+    assert.match(first(await mcp.call('get_page_text', { tabId })), /^Title: Upload fixture/);
+  });
+
+  await step('resize_window', async () => {
+    assert.match(textOf(await mcp.call('resize_window', { tabId, width: 900, height: 700 })), new RegExp(`^Successfully resized window containing tab ${tabId} to 900x700 pixels`));
+  });
+
+  await step('parallel calls of one session are serialized', async () => {
+    const rs = await Promise.all([mcp.call('tabs_create_mcp'), mcp.call('tabs_create_mcp')]);
+    const ids = rs.map((r) => Number(/Tab ID: (\d+)/.exec(textOf(r))[1]));
+    const ctx = textOf(await mcp.call('tabs_context_mcp'));
+    for (const id of ids) assert.match(ctx, new RegExp(`tabId ${id}:`));
+    for (const id of ids) await mcp.call('tabs_close_mcp', { tabId: id });
+  });
+
+  await step('session end gives the tab back clean', async () => {
+    const probe = async () => JSON.parse(await (await fetch(`${B}/api/probe-last`)).text());
+    const other = mcpClient();
+    await other.rpc('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'e2e3', version: '0' } });
+    const t = Number(/tabId (\d+)/.exec(textOf(await other.call('tabs_context_mcp', { createIfEmpty: true })))[1]);
+    await other.call('navigate', { url: `${B}/probe`, tabId: t });
+    await other.call('computer', { action: 'left_click', coordinate: [20, 20], tabId: t });
+    await sleep(500);
+    const during = await probe();
+    assert.ok(during.overlays >= 1 && during.alert === 1, `while Claude works: ${JSON.stringify(during)}`);
+    other.proc.kill();
+    await sleep(1500);
+    assert.deepEqual(await probe(), { overlays: 0, alert: 0 });
+  });
+
+  await step('second session is isolated from the first', async () => {
+    const other = mcpClient();
+    await other.rpc('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'e2e2', version: '0' } });
+    const r = await other.call('get_page_text', { tabId });
+    assert.ok(r.isError);
+    other.proc.kill();
+  });
+
+  mcp.proc.kill();
+} finally {
+  webExt.kill('SIGINT');
+  fixtures.close();
+  await sleep(1000);
+  fs.rmSync(downloadDir, { recursive: true, force: true });
+  fs.rmSync(cifDir, { recursive: true, force: true });
+  if (userManifest == null) fs.rmSync(manifestFile, { force: true });
+  else fs.writeFileSync(manifestFile, userManifest);
+}
+
+for (const r of results) console.log(r.join('  '));
+const failed = results.filter((r) => r[0] === 'FAIL').length;
+console.log(`\n${results.length - failed}/${results.length} passed`);
+process.exit(failed ? 1 : 0);

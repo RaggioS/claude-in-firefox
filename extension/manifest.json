@@ -1,0 +1,53 @@
+{
+  "manifest_version": 2,
+  "name": "Claude in Firefox",
+  "version": "0.1.0",
+  "description": "Lets Claude Code use your Firefox: open tabs in its own group, read pages, click, type and take screenshots.",
+  "permissions": [
+    "tabs",
+    "tabGroups",
+    "scripting",
+    "webNavigation",
+    "webRequest",
+    "webRequestBlocking",
+    "nativeMessaging",
+    "notifications",
+    "downloads",
+    "clipboardWrite",
+    "storage",
+    "<all_urls>"
+  ],
+  "background": {
+    "scripts": [
+      "policy.js",
+      "vendor/gifenc.js",
+      "background.js",
+      "recorder.js"
+    ]
+  },
+  "browser_action": {
+    "default_title": "Claude in Firefox — idle",
+    "default_icon": "icons/icon.svg",
+    "default_popup": "popup.html"
+  },
+  "options_ui": {
+    "page": "options.html",
+    "open_in_tab": false
+  },
+  "incognito": "not_allowed",
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "claude-in-firefox@raggios",
+      "strict_min_version": "156.0",
+      "data_collection_permissions": {
+        "required": [
+          "none"
+        ]
+      }
+    }
+  },
+  "icons": {
+    "48": "icons/icon.svg",
+    "96": "icons/icon.svg"
+  }
+}

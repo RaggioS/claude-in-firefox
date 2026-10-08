@@ -1,0 +1,23 @@
+{
+  "name": "claude-in-firefox",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Claude in Chrome, for Firefox: extension + native host + MCP server for Claude Code",
+  "type": "module",
+  "bin": {
+    "cif": "host/cif.js"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "test": "node --test test/unit/*.test.js",
+    "e2e": "node test/e2e/run.js",
+    "lint:ext": "web-ext lint --source-dir extension",
+    "sign": "WEB_EXT_API_KEY=\"$AMO_JWT_ISSUER\" WEB_EXT_API_SECRET=\"$AMO_JWT_SECRET\" web-ext sign --source-dir extension --channel unlisted --artifacts-dir dist",
+    "build": "web-ext build --source-dir extension --artifacts-dir web-ext-artifacts --overwrite-dest"
+  },
+  "devDependencies": {
+    "web-ext": "8.10.0"
+  }
+}

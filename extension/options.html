@@ -1,0 +1,28 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Claude in Firefox</title>
+<style>
+  :root { color-scheme: light dark; --accent: hsl(15 63% 60%); font: 14px/1.45 system-ui, -apple-system, sans-serif; }
+  body { margin: 16px; max-width: 640px; }
+  h2 { font-size: 15px; margin: 20px 0 6px; }
+  p { margin: 4px 0 8px; opacity: .75; }
+  input, textarea { width: 100%; box-sizing: border-box; font: inherit; padding: 6px 8px; border-radius: 6px; border: 1px solid #8886; }
+  textarea { min-height: 180px; font-family: ui-monospace, monospace; font-size: 12px; }
+  button { margin-top: 8px; padding: 6px 14px; border-radius: 6px; border: 0; background: var(--accent); color: #fff; cursor: pointer; transition: filter .15s; }
+  button:hover { filter: brightness(1.1); }
+  table { width: 100%; border-collapse: collapse; font-size: 12px; }
+  td { padding: 3px 6px; border-bottom: 1px solid #8883; vertical-align: top; }
+  #saved { margin-left: 8px; opacity: 0; transition: opacity .3s; }
+</style>
+<h2>Browser name</h2>
+<p>Shown to Claude when more than one Firefox profile is connected.</p>
+<input id="label" maxlength="60">
+<h2>Deny-list</h2>
+<p>Claude cannot read or act on these sites (one domain per line, subdomains included). Every other site is allowed.</p>
+<textarea id="deny"></textarea>
+<button id="save">Save</button><span id="saved">Saved</span>
+<h2>Recent actions</h2>
+<p>Last actions Claude performed (tool, action, its own summary, site). Typed text is never stored.</p>
+<table id="audit"></table>
+<script src="policy.js"></script>
+<script src="options.js"></script>
