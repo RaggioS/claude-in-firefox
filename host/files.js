@@ -20,8 +20,10 @@ const TYPES = {
   ppt: 'application/vnd.ms-powerpoint', pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
 };
 
-// native resolves 8.3 short names and the exact case on Windows (the temporary folder is often RUNNER~1-style).
-const real = (p) => { try { return fs.realpathSync.native(p); } catch { try { return fs.realpathSync(p); } catch { return null; } } };
+// native resolves 8.3 short names (the Windows temporary folder is often RUNNER~1-style) and the exact case.
+// On Windows there is no fallback to the JS version: it keeps short names and trailing dots, which would dodge
+// the name checks, so a path native cannot resolve is refused.
+const real = (p) => { try { return (IS_WIN ? fs.realpathSync.native : fs.realpathSync)(p); } catch { return null; } };
 // Windows paths are case-insensitive: compare them lowercased.
 export function within(dir, file, win = IS_WIN) {
   const [d, f, sep] = win ? [dir.toLowerCase(), file.toLowerCase(), '\\'] : [dir, file, path.sep];
@@ -36,6 +38,31 @@ export function winPathError(p) {
   if (/^[\\/]/.test(p)) return `Not a Windows path: ${p}. Use the full path with a drive letter, like C:\\Users\\...`;
   if (/^[a-zA-Z]:[\\/]/.test(p) && p.indexOf(':', 2) >= 0) return `Alternate data streams are not allowed: ${p}`;
   return null;
+}
+
+// Resolving a path that runs through a symlink or junction to a network share (\\host\share) would make
+// Windows open an SMB connection and send the user's credentials to that host, even if the file is then
+// refused. So the path is walked link by link, as realpath does, and nothing is resolved before it is clear
+// that no link leaves the machine. Returns the reason or null; `P` is the path flavor (win32 in production).
+export function linkError(p, P = path) {
+  let cur = P.resolve(p);
+  for (let hops = 0; hops < 40; hops++) {
+    const { root } = P.parse(cur);
+    const parts = cur.slice(root.length).split(P.sep).filter(Boolean);
+    let at = root;
+    let relinked = false;
+    for (let i = 0; i < parts.length && !relinked; i++) {
+      at = P.join(at, parts[i]);
+      let target;
+      try { target = fs.lstatSync(at).isSymbolicLink() ? fs.readlinkSync(at) : null; } catch { return null; } // missing: realpath says so
+      if (target === null) continue;
+      if (/^[\\/]{2}(?![?.][\\/])|^[\\/]{2}\?[\\/]UNC[\\/]/i.test(target)) return `File not allowed: ${p}. It goes through a link to a network share.`;
+      cur = P.resolve(P.dirname(at), target, ...parts.slice(i + 1));
+      relinked = true;
+    }
+    if (!relinked) return null;
+  }
+  return `File not allowed: ${p}. Too many links.`;
 }
 
 // Claude's temporary folder is shared only when it is the user's own, private, real folder (another
@@ -76,6 +103,8 @@ export function readUploads(paths, roots = uploadRoots()) {
     const winError = IS_WIN && winPathError(p);
     if (winError) throw new Error(winError);
     if (!path.isAbsolute(p)) throw new Error(`Not an absolute path: ${p}`);
+    const linkProblem = IS_WIN && linkError(p);
+    if (linkProblem) throw new Error(linkProblem);
     const file = real(p);
     if (!file) throw new Error(`File not found: ${p}`);
     const root = roots.find((r) => within(r, file));
@@ -83,13 +112,21 @@ export function readUploads(paths, roots = uploadRoots()) {
     if (!root || rel.split(path.sep).some((seg) => seg.startsWith('.')) || SECRET.test(path.basename(file))) {
       throw new Error(`File not allowed: ${p}. Only files in the session's working folder, Claude's temporary folders or folders listed in CIF_UPLOAD_DIRS can be uploaded, never hidden or credential files.`);
     }
-    const st = fs.statSync(file);
-    if (!st.isFile()) throw new Error(`Not a file: ${p}`);
-    // A hard link in a shared folder can carry a private file from elsewhere; realpath cannot see it.
-    if (st.nlink > 1) throw new Error(`File not allowed: ${p}. Files with several hard links are refused.`);
-    total += st.size;
-    if (total > MAX_UPLOAD) throw new Error('The files of one call must stay under 10 MB in total.');
-    const data = fs.readFileSync(file);
+    // One descriptor for the checks and the read, so the file cannot be swapped in between. O_NONBLOCK: opening a
+    // FIFO must not wait for a writer (it is refused as not a file below).
+    const fd = fs.openSync(file, fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK ?? 0));
+    let data;
+    try {
+      const st = fs.fstatSync(fd);
+      if (!st.isFile()) throw new Error(`Not a file: ${p}`);
+      // A hard link in a shared folder can carry a private file from elsewhere; realpath cannot see it.
+      if (st.nlink > 1) throw new Error(`File not allowed: ${p}. Files with several hard links are refused.`);
+      total += st.size;
+      if (total > MAX_UPLOAD) throw new Error('The files of one call must stay under 10 MB in total.');
+      data = fs.readFileSync(fd);
+      total += data.length - st.size; // the file may have grown since fstat
+      if (total > MAX_UPLOAD) throw new Error('The files of one call must stay under 10 MB in total.');
+    } finally { fs.closeSync(fd); }
     if (SECRET_CONTENT.test(data.subarray(0, 4096).toString('latin1'))) {
       throw new Error(`File not allowed: ${p}. It looks like it contains credentials.`);
     }

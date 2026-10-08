@@ -2,12 +2,13 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
+import { execFileSync } from 'node:child_process';
 import path from 'node:path';
-import { readUploads, uploadRoots, within, winPathError } from '../../host/files.js';
+import { readUploads, uploadRoots, within, winPathError, linkError } from '../../host/files.js';
 import { IS_WIN } from '../../host/paths.js';
 import { listShortcuts } from '../../host/shortcuts.js';
 
-const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cif-files-')));
+const tmp = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'cif-files-')));
 test.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
 
 test('uploads: only shared folders, never hidden or credential files', () => {
@@ -41,25 +42,53 @@ test('uploads: only shared folders, never hidden or credential files', () => {
 });
 
 test('uploads: a session in the home folder does not share it', () => {
-  assert.ok(!uploadRoots(os.homedir()).includes(fs.realpathSync(os.homedir())));
+  assert.ok(!uploadRoots(os.homedir()).includes(fs.realpathSync.native(os.homedir())));
   assert.ok(!uploadRoots('/').includes('/'));
   assert.ok(uploadRoots(tmp).includes(tmp));
 });
 
 test('uploads: Claude\'s temporary folder follows CLAUDE_CODE_TMPDIR', () => {
-  const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cif-ctmp-')));
+  const base = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'cif-ctmp-')));
   const dir = path.join(base, IS_WIN ? 'claude' : `claude-${process.getuid()}`);
   fs.mkdirSync(dir, { mode: 0o700 });
   const before = process.env.CLAUDE_CODE_TMPDIR;
   process.env.CLAUDE_CODE_TMPDIR = base;
   try {
-    assert.ok(uploadRoots(os.homedir()).includes(fs.realpathSync(dir)));
+    assert.ok(uploadRoots(os.homedir()).includes(fs.realpathSync.native(dir)));
     process.env.CLAUDE_CODE_TMPDIR = 'relative/dir';
     assert.ok(!uploadRoots(os.homedir()).some((r) => r.includes('relative')));
   } finally {
     if (before === undefined) delete process.env.CLAUDE_CODE_TMPDIR; else process.env.CLAUDE_CODE_TMPDIR = before;
     fs.rmSync(base, { recursive: true, force: true });
   }
+});
+
+test('uploads: a link to a network share is refused before anything is resolved', (t) => {
+  const P = IS_WIN ? path.win32 : path.posix;
+  const share = IS_WIN ? '\\\\nonexistent-host\\share\\a' : '//nonexistent-host/share/a';
+  const dir = fs.mkdtempSync(path.join(tmp, 'links-'));
+  try { fs.symlinkSync(share, path.join(dir, 'net')); } catch (e) { if (e.code === 'EPERM') return t.skip('no symlink rights'); throw e; }
+  fs.symlinkSync(path.join(dir, 'net'), path.join(dir, 'twice')); // a link to a link
+  fs.mkdirSync(path.join(dir, 'ok'));
+  fs.writeFileSync(path.join(dir, 'ok', 'f.txt'), 'x');
+  fs.symlinkSync(path.join(dir, 'ok'), path.join(dir, 'local'));
+  assert.match(linkError(path.join(dir, 'net', 'x.txt'), P), /network share/);
+  assert.match(linkError(path.join(dir, 'twice', 'x.txt'), P), /network share/);
+  assert.equal(linkError(path.join(dir, 'local', 'f.txt'), P), null, 'a link inside the machine is fine');
+  assert.equal(linkError(path.join(dir, 'missing', 'x.txt'), P), null);
+  if (IS_WIN) assert.throws(() => readUploads([path.join(dir, 'net', 'x.txt')], [tmp]), /network share/);
+});
+
+test('uploads: the size limit holds on what was read, and a FIFO is refused without waiting', (t) => {
+  const f = path.join(tmp, 'five.bin');
+  fs.writeFileSync(f, Buffer.alloc(5 * 1024 * 1024));
+  assert.throws(() => readUploads([f, f.replace('five', 'five2')], [tmp]), /not found|under 10 MB/);
+  fs.writeFileSync(f.replace('five', 'five2'), Buffer.alloc(6 * 1024 * 1024));
+  assert.throws(() => readUploads([f, f.replace('five', 'five2')], [tmp]), /under 10 MB/);
+  if (IS_WIN) return;
+  const fifo = path.join(tmp, 'pipe.txt');
+  try { execFileSync('mkfifo', [fifo]); } catch { return t.skip('no mkfifo'); }
+  assert.throws(() => readUploads([fifo], [tmp]), /Not a file/);
 });
 
 test('windows paths: device, network, stream and drive-less forms are refused', () => {
