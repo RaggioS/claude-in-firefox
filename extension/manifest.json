@@ -9,6 +9,7 @@
     "scripting",
     "webNavigation",
     "webRequest",
+    "webRequestBlocking",
     "nativeMessaging",
     "notifications",
     "downloads",

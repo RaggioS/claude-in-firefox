@@ -51,6 +51,8 @@ ensureNativeManifest();
 // Plain-http traffic to other hosts goes through the fixture server, which plays www.paypal.com (on the deny-list).
 // Downloads of the temporary profile go to a temporary folder, never to the user's Downloads.
 const downloadDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cif-e2e-dl-'));
+const shortcutFile = path.join(os.homedir(), '.claude-in-firefox', 'shortcuts', 'e2e-summary.md');
+fs.mkdirSync(path.dirname(shortcutFile), { recursive: true, mode: 0o700 });
 const prefs = [`browser.download.dir=${downloadDir}`, 'browser.download.folderList=2', 'browser.download.useDownloadDir=true',
   'browser.download.always_ask_before_handling_new_types=false', 'network.proxy.type=1', 'network.proxy.http=127.0.0.1', 'network.proxy.http_port=8765', 'dom.security.https_first=false',
   'dom.security.https_first_pbm=false'].flatMap((p) => ['--pref', p]);
@@ -235,6 +237,7 @@ try {
     assert.match(net, /Set-Cookie: \[redacted\]/i);
     assert.doesNotMatch(net, /k-secret|secret-cookie/);
     assert.match(net, /redir-deny\n   method: GET\n   error: redirected to a blocked site/);
+    assert.match(net, /url: http:\/\/127\.0\.0\.1:8765\/api\/ping\?code=REDACTED&x=1\n/);
   });
 
   await step('dialogs are answered and reported', async () => {
@@ -250,6 +253,12 @@ try {
     assert.match(textOf(await mcp.call('computer', { action: 'left_click', ref: ref('Ask name'), dialog: 'accept', dialog_text: 'Ada', tabId })), /prompt dialog: "Your name\?"\. It was answered "Ada"/);
     assert.equal(await out(), 'name:Ada');
     assert.match(textOf(await mcp.call('computer', { action: 'left_click', ref: ref('Say hello'), tabId })), /alert dialog: "Hello from alert"\. It was closed\./);
+  });
+
+  await step('navigate answers dialogs of the loading page and reports them', async () => {
+    const t = textOf(await mcp.call('navigate', { url: `${B}/alert-load`, tabId }));
+    assert.match(t, /^Navigated to http:\/\/127\.0\.0\.1:8765\/alert-load\n\nThe page opened an alert dialog: "Welcome"\. It was closed\./);
+    await mcp.call('navigate', { url: `${B}/actions`, tabId });
   });
 
   await step('actions wait for the page and report what changed', async () => {
@@ -306,6 +315,53 @@ try {
     assert.match(textOf(await mcp.call('list_downloads', {})), /report\.txt\n   state: complete/);
   });
 
+  await step('file_upload: shared files only, Chrome text', async () => {
+    await mcp.call('navigate', { url: `${B}/upload`, tabId });
+    const tree = textOf(await mcp.call('read_page', { tabId, filter: 'interactive' }));
+    const input = /button "Attachments" \[(ref_\d+)\]/.exec(tree)[1];
+    const big = path.join(downloadDir, 'notes.txt');
+    fs.writeFileSync(big, 'x'.repeat(900 * 1024)); // more than one native message
+    const ok = textOf(await mcp.call('file_upload', { paths: [big], ref: input, tabId }));
+    assert.match(ok, /^Uploaded 1 file\(s\) to file input: notes\.txt \(900 KB total\)/);
+    assert.equal(first(await mcp.call('javascript_tool', { action: 'javascript_exec', text: "document.getElementById('out').textContent", tabId })), `notes.txt:text/plain:${900 * 1024}`);
+    const outside = await mcp.call('file_upload', { paths: ['/etc/hosts'], ref: input, tabId });
+    assert.ok(outside.isError);
+    assert.match(textOf(outside), /File not allowed: \/etc\/hosts/);
+    const env = path.join(downloadDir, '.env');
+    fs.writeFileSync(env, 'SECRET=1');
+    assert.match(textOf(await mcp.call('file_upload', { paths: [env], ref: input, tabId })), /File not allowed/);
+  });
+
+  await step('upload_image to a file input and by drop', async () => {
+    const shot = textOf(await mcp.call('computer', { action: 'screenshot', scale: 0.3, tabId }));
+    const id = /ID: (ss_[a-z0-9]+)/.exec(shot)[1];
+    const tree = textOf(await mcp.call('read_page', { tabId, filter: 'interactive' }));
+    const input = /button "Attachments" \[(ref_\d+)\]/.exec(tree)[1];
+    assert.match(textOf(await mcp.call('upload_image', { imageId: id, ref: input, tabId })), /^Uploaded image image\.png \(\d+ KB\) to file input/);
+    assert.match(first(await mcp.call('javascript_tool', { action: 'javascript_exec', text: "document.getElementById('out').textContent", tabId })), /^image\.png:image\/png:\d+$/);
+    const box = JSON.parse(first(await mcp.call('javascript_tool', { action: 'javascript_exec', text: "const b = document.getElementById('drop').getBoundingClientRect(); JSON.stringify([Math.round(b.x + 50), Math.round(b.y + 50)])", tabId })));
+    assert.match(textOf(await mcp.call('upload_image', { imageId: id, coordinate: box, filename: 'shot', tabId })), /^Dropped image shot\.png/);
+    assert.equal(first(await mcp.call('javascript_tool', { action: 'javascript_exec', text: "document.getElementById('out').textContent", tabId })), 'dropped:shot.png:image/png');
+    assert.ok((await mcp.call('upload_image', { imageId: 'ss_nope', ref: input, tabId })).isError);
+  });
+
+  await step('shortcuts_list / shortcuts_execute', async () => {
+    fs.writeFileSync(shortcutFile, '---\ndescription: Summarize the page\n---\nRead the page and summarize it in three bullets.\n');
+    const list = JSON.parse(first(await mcp.call('shortcuts_list', { tabId })));
+    assert.ok(list.shortcuts.some((x) => x.command === 'e2e-summary' && x.description === 'Summarize the page'));
+    const run = textOf(await mcp.call('shortcuts_execute', { command: 'e2e-summary', tabId }));
+    assert.match(run, /^Shortcut \/e2e-summary for tab \d+ .*\n\nRead the page and summarize it in three bullets\./);
+  });
+
+  await step('list_connected_browsers / select_browser', async () => {
+    const { browsers } = JSON.parse(first(await mcp.call('list_connected_browsers', {})));
+    assert.equal(browsers.length, 1);
+    assert.equal(browsers[0].inUse, true);
+    assert.match(first(await mcp.call('select_browser', { deviceId: browsers[0].deviceId })), /^Selected browser "/);
+    assert.ok((await mcp.call('select_browser', { deviceId: 'nope' })).isError);
+    assert.match(first(await mcp.call('get_page_text', { tabId })), /^Title: Upload fixture/);
+  });
+
   await step('resize_window', async () => {
     assert.match(textOf(await mcp.call('resize_window', { tabId, width: 900, height: 700 })), new RegExp(`^Successfully resized window containing tab ${tabId} to 900x700 pixels`));
   });
@@ -332,6 +388,7 @@ try {
   fixtures.close();
   await sleep(1000);
   fs.rmSync(downloadDir, { recursive: true, force: true });
+  fs.rmSync(shortcutFile, { force: true });
 }
 
 for (const r of results) console.log(r.join('  '));

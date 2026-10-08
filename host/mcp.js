@@ -3,7 +3,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { TOOLS, INSTRUCTIONS } from './tools.js';
-import { BrowserClient } from './client.js';
+import crypto from 'node:crypto';
+import { BrowserClient, liveProfiles } from './client.js';
+import { readUploads } from './files.js';
+import { listShortcuts } from './shortcuts.js';
 import { replCode } from './rewrite.js';
 import { lineDecoder } from './framing.js';
 import { CIF_DIR, listProfiles } from './paths.js';
@@ -22,6 +25,7 @@ const SCREENSHOT_TTL_MS = 24 * 3600 * 1000;
 // Always longer than the extension's own limit (40 s), so the extension's error text wins.
 function timeoutFor(name, input) {
   if (name === 'browser_batch') return 40000 * Math.min(Math.max(input.actions?.length ?? 1, 1), 15) + 10000;
+  if (name === 'gif_creator') return 120000;
   return 50000;
 }
 
@@ -58,9 +62,55 @@ function saveImages(content) {
   return saved;
 }
 
+const STASH_CHUNK = 600 * 1024; // base64 chars per message: native messages to Firefox must stay under 1 MB
+const PLATFORM = { darwin: 'macOS', linux: 'Linux', win32: 'Windows' }[process.platform] ?? process.platform;
+
+// Sends file bytes ahead of the tool call in chunks the native channel accepts; returns the file list
+// the extension resolves from its stash.
+async function stashFiles(client, files) {
+  const out = [];
+  for (const f of files) {
+    const key = crypto.randomUUID();
+    const b64 = f.data.toString('base64');
+    let chunks = 0;
+    for (let i = 0; i < b64.length || i === 0; i += STASH_CHUNK) {
+      await client.request('stash', { key, index: chunks++, data: b64.slice(i, i + STASH_CHUNK) }, 20000);
+    }
+    out.push({ key, chunks, name: f.name, type: f.type, size: f.data.length });
+  }
+  return out;
+}
+
 export function createServer(client = new BrowserClient()) {
+  // Browser choice lives in this MCP server (one per Claude Code session), like Chrome's per-session pick.
+  async function browsers(name, input) {
+    if (name === 'list_connected_browsers') {
+      const live = await liveProfiles();
+      const list = live.map((p) => ({ deviceId: p.profileId, name: p.label, platform: PLATFORM, isLocal: true, onThisComputer: true,
+        ...(client.profileId ? { inUse: p.profileId === client.profileId } : {}) }));
+      return text(JSON.stringify({ browsers: list }));
+    }
+    if (name === 'select_browser') {
+      const p = (await liveProfiles()).find((x) => x.profileId === input.deviceId);
+      if (!p) return fail(`No connected browser has deviceId "${input.deviceId}". Call list_connected_browsers for the current list.`);
+      client.select(p.profileId);
+      return text(`Selected browser "${p.label}" (${p.profileId}). Browser tools now use this browser.`);
+    }
+    const p = await client.pair();
+    client.select(p.profileId);
+    return text(`Connected to browser "${p.label}" (${p.profileId}). Browser tools now use this browser.`);
+  }
+
   async function callTool(name, input = {}) {
     if (!TOOL_NAMES.has(name)) return fail(`Unknown tool: ${name}`);
+    input = input && typeof input === 'object' ? input : {};
+    if (['list_connected_browsers', 'select_browser', 'switch_browser'].includes(name)) {
+      try { await ensureBrowser(); return await browsers(name, input); } catch (e) { return fail(e.message); }
+    }
+    // Host-supplied fields: whatever the model sent under these names is replaced.
+    const { _files, _shortcuts, ...clean } = input;
+    input = clean;
+    if (name === 'shortcuts_list' || name === 'shortcuts_execute') input = { ...input, _shortcuts: listShortcuts() };
     const js = (i) => (typeof i?.text === 'string' ? { ...i, text: replCode(i.text) } : i);
     if (name === 'javascript_tool') input = js(input);
     if (name === 'browser_batch' && Array.isArray(input.actions)) {
@@ -68,6 +118,7 @@ export function createServer(client = new BrowserClient()) {
     }
     try {
       await ensureBrowser();
+      if (name === 'file_upload') input = { ...input, paths: undefined, _files: await stashFiles(client, readUploads(input.paths)) };
       const result = await client.request('tool', { name, input }, timeoutFor(name, input));
       if (Array.isArray(result?.content)) {
         for (const f of saveImages(result.content)) result.content.push({ type: 'text', text: `Saved to ${f}` });

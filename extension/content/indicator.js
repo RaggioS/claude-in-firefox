@@ -26,16 +26,17 @@ if (globalThis.__cifIndicator?.alive()) {
       transition: background .15s ease; }
     button:hover { background: hsl(0 70% 55%); }
     @keyframes pulse { 50% { opacity: .55; } }`);
+  // Hiding for the model's screenshots swaps a sheet inside the closed shadow root: nothing the page can observe.
+  const hideSheet = new CSSStyleSheet();
+  hideSheet.replaceSync('.frame, .pill { visibility: hidden !important; }');
   root.adoptedStyleSheets = [sheet];
   root.innerHTML = '<div class="frame"></div><div class="pill"><span class="dot"></span><span>Claude is working in this tab</span><button type="button">Stop</button></div>';
   root.querySelector('button').addEventListener('click', () => browser.runtime.sendMessage({ type: 'stop' }));
 
   let removed = false;
-  let hidden = false; // true only while the model's screenshot is taken
   const attach = () => {
     if (removed) return;
-    const style = hidden ? STYLE.replace('visibility:visible', 'visibility:hidden') : STYLE;
-    if (host.getAttribute('style') !== style) host.setAttribute('style', style);
+    if (host.getAttribute('style') !== STYLE) host.setAttribute('style', STYLE);
     if (host.getAttribute('popover') !== 'manual') host.setAttribute('popover', 'manual');
     if (!host.hasAttribute('data-cif-ignore')) host.setAttribute('data-cif-ignore', '');
     if (!host.isConnected) document.documentElement.append(host);
@@ -52,7 +53,7 @@ if (globalThis.__cifIndicator?.alive()) {
   globalThis.__cifIndicator = {
     alive: () => !removed && host.isConnected,
     attach,
-    setHidden(h) { hidden = h; attach(); },
+    setHidden(h) { root.adoptedStyleSheets = h ? [sheet, hideSheet] : [sheet]; },
     remove() { removed = true; observer.disconnect(); host.remove(); },
   };
 }

@@ -26,7 +26,7 @@ const routes = {
   // A denied frame inside a closed shadow root, a srcdoc frame, and requests that must not be logged.
   '/deny-frames': [{}, page('Deny frames fixture', `<main><h1>Frames</h1><div id="host"></div>
 <iframe id="sd" title="Srcdoc frame" srcdoc="<button onclick=&quot;this.textContent='srcdoc clicked'&quot;>Srcdoc button</button>" width="300" height="80"></iframe>
-<button id="go" onclick="fetch('/api/ping', { headers: { 'X-Auth-Key': 'k-secret', 'X-Trace': 'abc' } }); fetch('http://www.paypal.com/pixel', { mode: 'no-cors' }); fetch('/redir-deny', { mode: 'no-cors' })">Fire requests</button>
+<button id="go" onclick="fetch('/api/ping?code=abc&x=1'); fetch('/api/ping', { headers: { 'X-Auth-Key': 'k-secret', 'X-Trace': 'abc' } }); fetch('http://www.paypal.com/pixel', { mode: 'no-cors' }); fetch('/redir-deny', { mode: 'no-cors' })">Fire requests</button>
 <script>document.getElementById('host').attachShadow({ mode: 'closed' }).innerHTML = '<iframe src="http://www.paypal.com/frame" width="300" height="150"></iframe>';</script></main>`)],
   '/actions': [{}, page('Actions fixture', `<main><h1>Actions</h1>
 <button onclick="document.getElementById('out').textContent = confirm('Delete this item?') ? 'deleted' : 'kept'">Delete item</button>
@@ -35,6 +35,10 @@ const routes = {
 <button onclick="fetch('/api/slow').then(() => { const b = document.createElement('button'); b.textContent = 'Loaded button'; const a = document.createElement('div'); a.setAttribute('role', 'alert'); a.textContent = 'Saved!'; document.querySelector('main').append(b, a); })">Load more</button>
 <a href="/file.txt" download>Download file</a> <a href="/login">Sign in</a>
 <p id="out"></p></main>`)],
+  '/upload': [{}, page('Upload fixture', `<main><h1>Upload</h1><label>Attachments <input type="file" multiple onchange="document.getElementById('out').textContent = [...this.files].map((f) => f.name + ':' + f.type + ':' + f.size).join(',')"></label>
+<div id="drop" style="width:300px;height:120px;border:2px dashed #333" ondragover="event.preventDefault()" ondrop="event.preventDefault(); document.getElementById('out').textContent = 'dropped:' + [...event.dataTransfer.files].map((f) => f.name + ':' + f.type).join(',')">Drop here</div>
+<p id="out"></p></main>`)],
+  '/alert-load': [{}, page('Alert fixture', "<h1>Alert</h1><script>alert('Welcome')</script>")],
   '/login': [{}, page('Login fixture', '<main><h1>Sign in</h1><form><label>Email <input type="email"></label><label>Password <input type="password"></label></form></main>')],
   '/file.txt': [{ 'Content-Type': 'text/plain', 'Content-Disposition': 'attachment; filename="report.txt"' }, 'fixture file'],
 };

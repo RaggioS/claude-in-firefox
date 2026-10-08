@@ -107,6 +107,12 @@ export function runNativeHost({ stdin = process.stdin, stdout = process.stdout, 
       start(msg).catch((e) => { process.stderr.write(`claude-in-firefox host: ${e.message}\n`); cleanup(); exit(1); });
     } else if (msg.type === 'response') {
       clients.get(msg.sid)?.socket.write(encodeLine(msg));
+    } else if (msg.type === 'label' && profileId) {
+      // Browser name changed in the options: list_connected_browsers reads it from the metadata file.
+      try {
+        const meta = JSON.parse(fs.readFileSync(metaPath(profileId), 'utf8'));
+        fs.writeFileSync(metaPath(profileId), JSON.stringify({ ...meta, label: String(msg.label ?? 'Firefox').slice(0, 60) }), { mode: 0o600 });
+      } catch {}
     }
   }));
   // Firefox closes stdin when the extension disconnects or the browser quits.

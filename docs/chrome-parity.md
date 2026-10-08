@@ -87,3 +87,12 @@ gif_creator result texts (Chrome's exact wording not found in transcripts, ours)
 `Stopped recording. N frames captured. Use action "export" to create the GIF.`,
 `Exported name.gif (N frames, WxH, X KB) and downloaded it to <path>`, `... and dropped it at (x, y)`,
 `Cleared the recording and discarded all frames.`
+
+Other tools whose Chrome result text was not found in transcripts (ours):
+- upload_image: `Uploaded image image.png (N KB) to file input ref_N`, `Dropped image name.png (N KB) at (x, y)` / `on element ref_N`
+- list_connected_browsers: `{"browsers":[{"deviceId","name","platform","isLocal","onThisComputer","inUse"}]}`
+- select_browser / switch_browser: `Selected browser "name" (id). Browser tools now use this browser.` / `Connected to browser "name" (id). ...`
+- shortcuts_list: `{"shortcuts":[{"id","command","description","isWorkflow"}]}`; shortcuts_execute returns the saved prompt bound to the tab
+  (Firefox has no side panel agent), shortcuts are `~/.claude-in-firefox/shortcuts/<command>.md`.
+- navigate: dialogs opened while the page loads are reported like action dialogs.
+- read_network_requests: values of secret-looking query parameters (code, token, signature, X-Amz-*, ...) show as `REDACTED`.

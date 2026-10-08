@@ -219,6 +219,67 @@ export const TOOLS = [
     },
   },
   {
+    name: 'file_upload',
+    description: 'Upload one or multiple files to a file input element on the page. Do not click on file upload buttons or file inputs — clicking opens a native file picker dialog that you cannot see or interact with. Instead, use read_page or find to locate the file input element, then use this tool with its ref to upload files directly. Only files the user has shared with this session (the session\'s working folder, Claude\'s temporary folders, or folders the user listed in CIF_UPLOAD_DIRS) can be uploaded; other paths, hidden files and credential files will be rejected. The combined size of all files in a single call must stay under 10 MB.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        paths: { type: 'array', items: { type: 'string' }, description: 'Absolute paths to the files to upload. Each path must be a file the user has shared with this session.' },
+        ref: { type: 'string', description: 'Element reference ID of the file input from read_page or find tools (e.g., "ref_1", "ref_2").' },
+        tabId: { type: 'number', description: "Tab ID where the file input is located. Use tabs_context_mcp first if you don't have a valid tab ID." },
+      },
+      required: ['paths', 'ref', 'tabId'],
+    },
+  },
+  {
+    name: 'upload_image',
+    description: "Upload a screenshot you took with the computer tool's screenshot action to a file input or drag & drop target. Screenshot IDs expire a few minutes after capture, so take the screenshot of what you want to upload right before uploading. Don't reuse an ID that an upload already failed with: to retry, take a new screenshot of the same content, and retry that upload at most once (never after the user declined). This tool cannot upload user-attached images or other files; use file_upload with the file's path for those, if that tool is available. Supports two approaches: (1) ref - for targeting specific elements, especially hidden file inputs, (2) coordinate - for drag & drop to visible locations like Google Docs. Provide either ref or coordinate, not both.",
+    inputSchema: {
+      type: 'object',
+      properties: {
+        coordinate: { type: 'array', items: { type: 'number' }, description: 'Viewport coordinates [x, y] for drag & drop to a visible location. Use this for drag & drop targets like Google Docs. Provide either ref or coordinate, not both.' },
+        filename: { type: 'string', description: 'Optional filename for the uploaded file (default: "image.png")' },
+        imageId: { type: 'string', description: "ID of a screenshot from the computer tool's screenshot action, taken shortly before this call. IDs of user-attached images are not accepted." },
+        ref: { type: 'string', description: 'Element reference ID from read_page or find tools (e.g., "ref_1", "ref_2"). Use this for file inputs (especially hidden ones) or specific elements. Provide either ref or coordinate, not both.' },
+        tabId: { type: 'number', description: 'Tab ID where the target element is located. This is where the image will be uploaded to.' },
+      },
+      required: ['imageId', 'tabId'],
+    },
+  },
+  {
+    name: 'list_connected_browsers',
+    description: 'List all Firefox browsers (profiles with the Claude in Firefox extension) currently connected on this computer. Returns each browser\'s deviceId, display name, OS platform, isLocal, onThisComputer, and inUse on the browser this session\'s actions go to when that is settled. When the user needs to choose a browser, use this to present the choices before select_browser. You do not need to call this before using the browser: when one browser is connected, or one was already chosen for this session, browser tools just work. Only if a browser tool reports that several browsers are connected and none is selected, or the user asks to change browsers, ask with the AskUserQuestion tool: one option per connected browser (display name as the label, deviceId in parentheses), plus a final option labeled exactly: "Open a confirmation screen in every connected Firefox and let me select the right one there." Then call select_browser with the chosen deviceId, or switch_browser for the final option. Never pick one yourself.',
+    inputSchema: { type: 'object', properties: {}, required: [] },
+  },
+  {
+    name: 'select_browser',
+    description: 'Select a specific Firefox browser by deviceId for browser automation, without broadcasting a pairing request. Use this after list_connected_browsers when the user has chosen one from the list.',
+    inputSchema: { type: 'object', properties: { deviceId: { type: 'string', description: 'The deviceId from list_connected_browsers.' } }, required: ['deviceId'] },
+  },
+  {
+    name: 'switch_browser',
+    description: "Send a connection request to every connected Firefox browser and wait (up to 2 minutes) for the user to click the 'Claude in Firefox' notification in the one they want to use. Use this when the user wants to pick the browser themselves from inside Firefox rather than choosing from a list; otherwise prefer select_browser with a known deviceId.",
+    inputSchema: { type: 'object', properties: {}, required: [] },
+  },
+  {
+    name: 'shortcuts_list',
+    description: 'List all available shortcuts and workflows (shortcuts and workflows are interchangeable). Returns shortcuts with their commands, descriptions, and whether they are workflows. Use shortcuts_execute to run a shortcut or workflow. Shortcuts are Markdown files in ~/.claude-in-firefox/shortcuts/.',
+    inputSchema: { type: 'object', properties: { tabId: tabId('list shortcuts from') }, required: ['tabId'] },
+  },
+  {
+    name: 'shortcuts_execute',
+    description: "Execute a shortcut or workflow on the current tab (shortcuts and workflows are interchangeable). Use shortcuts_list first to see available shortcuts. Firefox has no side panel agent: the result returns the shortcut's instructions bound to the tab, and you carry them out yourself right away.",
+    inputSchema: {
+      type: 'object',
+      properties: {
+        command: { type: 'string', description: "The command name of the shortcut to execute (e.g., 'debug', 'summarize'). Do not include the leading slash." },
+        shortcutId: { type: 'string', description: 'The ID of the shortcut to execute' },
+        tabId: tabId('execute the shortcut on'),
+      },
+      required: ['tabId'],
+    },
+  },
+  {
     name: 'browser_batch',
     description: "Execute a sequence of browser tool calls in ONE round trip. Each item is {name, input} where input is exactly what you'd pass to that tool standalone. Actions execute SEQUENTIALLY (not in parallel) and stop on the first error. Use this tool extensively to quickly execute work whenever you can predict two or more steps ahead — e.g. navigate, click a field, type, press Return, screenshot. Each tool's own permission check runs per item — if an action navigates to a domain without permission, the next item's check fails and the batch stops. Screenshots and other images are returned interleaved with outputs; coordinates you write in THIS batch refer to the screenshot taken BEFORE this call. browser_batch cannot be nested.",
     inputSchema: {

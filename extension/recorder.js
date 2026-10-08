@@ -6,38 +6,54 @@
 const REC_MAX_FRAMES = 600;
 const REC_WIDTH = 960; // CSS px width of recorded frames
 const REC_TICK_MS = 500; // WebM: one frame every 500 ms between actions
+const REC_MAX_MS = 10 * 60 * 1000; // WebM: at most 10 minutes of capture
+const REC_MAX_BYTES = 150 * 1024 * 1024; // WebM: at most 150 MB of video in memory
+const REC_IDLE_MS = 3000; // WebM: nothing is captured once Claude has been idle this long
 
 const dataUrlBlob = (url) => fetch(url).then((r) => r.blob());
 
-// A frame may only show pages with no blocked content anywhere (fail closed, also for off-screen frames).
+// A frame may only show pages with no blocked content anywhere (fail closed, also for off-screen frames)
+// and never a page that needs the user (login, CAPTCHA, payment: they type there, not Claude).
 async function recordable(tabId) {
   const tab = await browser.tabs.get(tabId).catch(() => null);
   if (!tab || !/^(https?|data):/i.test(tab.url) || CifPolicy.check(tab.url, denyList)) return null;
+  if (attentionUrl.get(tabId) === tab.url) return null;
   if ((await blockedFrames(tabId)).out.size) return null;
   return tab;
 }
 
+// Checked before and after the capture; a commit in between (e.g. a redirect to a blocked site that
+// is about to be left) discards the frame.
 async function grab(tabId, hideOverlays) {
+  const seq = commitSeq.get(tabId);
   const tab = await recordable(tabId);
   if (!tab) return null;
   if (hideOverlays) await overlays(tabId, true);
-  try {
-    const url = await browser.tabs.captureTab(tabId, { format: 'jpeg', quality: 75, scale: Math.min(1, REC_WIDTH / tab.width) });
-    return { blob: await dataUrlBlob(url), cssWidth: tab.width };
-  } catch { return null; }
+  let url;
+  try { url = await browser.tabs.captureTab(tabId, { format: 'jpeg', quality: 75, scale: Math.min(1, REC_WIDTH / tab.width) }); }
+  catch { return null; }
   finally { if (hideOverlays) overlays(tabId, false); }
+  const after = await recordable(tabId);
+  if (!after || after.url !== tab.url || commitSeq.get(tabId) !== seq) return null;
+  return { blob: await dataUrlBlob(url), cssWidth: tab.width };
 }
 
-function recStart(s, tabId, format) {
+function recStart(s, sid, tabId, format) {
   recStop(s);
-  const rec = { format, recording: true, frames: [], tabId, t0: Date.now(), video: null };
+  const rec = { format, sid, s, recording: true, frames: [], tabId, t0: Date.now(), video: null, capped: '' };
   s.rec = rec;
   if (format === 'webm') {
     const canvas = document.createElement('canvas');
     const stream = canvas.captureStream(0);
     const recorder = new MediaRecorder(stream, { mimeType: 'video/webm', videoBitsPerSecond: 2500000 });
     const chunks = [];
-    recorder.ondataavailable = (e) => { if (e.data.size) chunks.push(e.data); };
+    let bytes = 0;
+    recorder.ondataavailable = (e) => {
+      if (!e.data.size) return;
+      chunks.push(e.data);
+      bytes += e.data.size;
+      if (bytes > REC_MAX_BYTES && rec.recording) { rec.capped = 'size limit (150 MB)'; recStop(s); }
+    };
     const done = new Promise((r) => { recorder.onstop = () => r(new Blob(chunks, { type: 'video/webm' })); });
     rec.video = { canvas, track: stream.getVideoTracks()[0], recorder, done, started: false, busy: false };
     rec.timer = setInterval(() => recTick(rec), REC_TICK_MS);
@@ -46,14 +62,18 @@ function recStart(s, tabId, format) {
   return rec;
 }
 
+// Captures only while Claude works (a tool call running or just ended) and the session is not paused.
 async function recTick(rec) {
   const v = rec.video;
   if (!rec.recording || v.busy) return;
+  if (Date.now() - rec.t0 > REC_MAX_MS) { rec.capped = 'time limit (10 minutes)'; recStop(rec.s); return; }
+  if (paused.has(rec.sid) || (!rec.s.busy && Date.now() - (rec.s.lastEnd ?? 0) > REC_IDLE_MS)) return;
   v.busy = true;
   try {
     const f = await grab(rec.tabId, false);
     if (!f || !rec.recording) return;
     const bmp = await createImageBitmap(f.blob);
+    if (!rec.recording) return; // stopped while decoding: never start a recorder after stop
     if (!v.started) {
       v.canvas.width = bmp.width - (bmp.width % 2);
       v.canvas.height = bmp.height - (bmp.height % 2);
@@ -86,9 +106,10 @@ async function recFrame(s, tabId, { data = null, cssWidth = 0, action = null } =
   if (rec.format === 'webm') { recTick(rec); return; }
   if (rec.frames.length >= REC_MAX_FRAMES) return;
   let f = null;
+  // The model's own screenshot passed the capture checks (before and after) already.
   if (data && await recordable(tabId)) f = { blob: await dataUrlBlob(`data:image/jpeg;base64,${data}`), cssWidth };
   else if (!data) f = await grab(tabId, true);
-  if (f && rec.recording) rec.frames.push({ ...f, t: Date.now(), action });
+  if (f && rec.recording && rec.frames.length < REC_MAX_FRAMES) rec.frames.push({ ...f, t: Date.now(), action });
 }
 
 const ORANGE = 'hsl(15 63% 60%)';
@@ -143,6 +164,7 @@ async function encodeGif(rec, options = {}) {
   const g = canvas.getContext('2d', { willReadFrequently: true });
   const gif = gifenc.GIFEncoder();
   for (let i = 0; i < frames.length; i++) {
+    await sleep(0); // let navigation guards and other events run between frames
     const bmp = i ? await createImageBitmap(frames[i].blob) : first;
     g.fillStyle = '#fff'; g.fillRect(0, 0, w, h);
     const fit = Math.min(w / bmp.width, h / bmp.height);
@@ -188,7 +210,7 @@ async function gifCreator(ctx, input) {
     case 'start_recording': {
       const format = input.format === 'webm' ? 'webm' : 'gif';
       ensureLive(ctx);
-      recStart(s, tab.id, format);
+      recStart(s, ctx.sid, tab.id, format);
       return format === 'webm'
         ? { text: 'Started recording a WebM video of the tab. Every page change and action is recorded in real time until stop_recording.', context: 'executed' }
         : { text: 'Started recording. Take a screenshot now to capture the initial state as the first frame.', context: 'executed' };
@@ -212,9 +234,9 @@ async function gifCreator(ctx, input) {
       if (rec.format === 'webm') {
         recStop(s);
         const blob = await rec.video.done;
-        if (!blob?.size) throw new Error('The video is empty: no page could be recorded (blocked sites are never recorded).');
+        if (!blob?.size) throw new Error('The video is empty: no page could be recorded (blocked sites and pages that need the user are never recorded).');
         file = { blob, name: safeName(input.filename, 'webm'), type: 'video/webm' };
-        detail = `WebM video, ${kb(blob.size)}`;
+        detail = `WebM video, ${kb(blob.size)}${rec.capped ? `, stopped at the ${rec.capped}` : ''}`;
       } else {
         if (!rec.frames.length) throw new Error('No frames to export. Take screenshots or perform actions while recording.');
         const { blob, w, h } = await encodeGif(rec, input.options);
@@ -224,12 +246,12 @@ async function gifCreator(ctx, input) {
       ensureLive(ctx);
       if (input.download) {
         const path = await saveDownload(file.blob, file.name, ctx.sid);
-        return { text: `Exported ${file.name} (${detail}) and downloaded it to ${path}`, context: 'executed' };
+        return { text: `Exported ${file.name} (${detail}) and downloaded it to ${shortPath(path)}`, context: 'executed' };
       }
       requireWeb(tab.url);
       const p = await pointOf(ctx, tab, null, input.coordinate);
       const b64 = await new Promise((r) => { const fr = new FileReader(); fr.onload = () => r(String(fr.result).split(',')[1]); fr.readAsDataURL(file.blob); });
-      await agent(ctx, tab.id, 'dropFiles', [p.x, p.y, [{ name: file.name, type: file.type, b64 }]], { frameId: p.frameId, files: INPUT });
+      await dropFiles(ctx, tab, p, [{ name: file.name, type: file.type, b64 }]);
       return { text: `Exported ${file.name} (${detail}) and dropped it ${p.label}`, context: 'executed' };
     }
     default:

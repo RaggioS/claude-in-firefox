@@ -25,6 +25,8 @@ if (!globalThis.__cifAgent) {
   }
 
   const ops = {
+    href: () => location.href,
+
     viewport: () => ({ w: innerWidth, h: innerHeight, dpr: devicePixelRatio, sx: scrollX, sy: scrollY }),
 
     // Frame ids of this document's child frames: all that can be found (shadow roots included, closed ones
@@ -70,17 +72,13 @@ if (!globalThis.__cifAgent) {
     },
 
     // Console buffer of the MAIN-world hooks (content/page-hooks.js); null when not installed yet.
-    // The page can tamper with the buffer: bound what goes back to the model.
+    // Console buffer of the page hooks (content/page-hooks.js); null until capture is switched on.
     console(clear) {
-      const h = window.wrappedJSObject.__cifHooks;
-      if (!h?.consoleOn?.()) return null;
-      const raw = String(h.readConsole());
+      const h = globalThis.__cifHooks;
+      if (!h?.consoleOn()) return null;
+      const list = h.readConsole();
       if (clear) h.clearConsole();
-      let list = [];
-      try { list = JSON.parse(raw.length > 6e6 ? '[]' : raw); } catch {}
-      return (Array.isArray(list) ? list.slice(-1000) : []).map((m) => ({
-        t: Number(m?.t) || 0, level: String(m?.level ?? 'log').slice(0, 10), source: String(m?.source ?? '').slice(0, 300), text: String(m?.text ?? '').slice(0, 4000),
-      }));
+      return list.map((m) => ({ ...m, source: m.source.slice(0, 300) }));
     },
 
     // Offset of a child frame's viewport inside this frame's viewport (for the visible cursor).
@@ -97,16 +95,29 @@ if (!globalThis.__cifAgent) {
 
     // Before an action: how to answer a page dialog it may open, and start watching the DOM.
     before(accept, text) {
-      window.wrappedJSObject.__cifHooks?.setDialogPolicy(accept, text);
+      globalThis.__cifHooks?.open(accept, text);
       watch.observer?.disconnect();
       watch.added = new Set();
+      watch.t0 = Date.now();
       watch.last = performance.now();
-      watch.url = location.href;
+      // Added nodes only: attribute and text churn (animations, clocks) would keep every wait at its cap.
       watch.observer = new MutationObserver((records) => {
-        watch.last = performance.now();
-        for (const r of records) for (const n of r.addedNodes) if (n.nodeType === Node.ELEMENT_NODE) watch.added.add(n);
+        for (const r of records) for (const n of r.addedNodes) {
+          if (n.nodeType !== Node.ELEMENT_NODE || n.hasAttribute('data-cif-ignore')) continue;
+          watch.added.add(n);
+          watch.last = performance.now();
+        }
       });
-      watch.observer.observe(document.documentElement, { childList: true, subtree: true, attributes: true, characterData: true });
+      watch.observer.observe(document.documentElement, { childList: true, subtree: true });
+      return true;
+    },
+
+    // Ends an action window without a report (the action failed).
+    reset() {
+      globalThis.__cifHooks?.close();
+      watch.observer?.disconnect();
+      watch.observer = null;
+      watch.added = null;
       return true;
     },
 
@@ -114,18 +125,16 @@ if (!globalThis.__cifAgent) {
     // (controls, dialogs, toasts), how page dialogs were answered, and pages that need the user.
     async after(quietMs, capMs) {
       const start = performance.now();
-      const hooks = window.wrappedJSObject.__cifHooks;
-      const busy = () => performance.now() - watch.last < quietMs || (Number(hooks?.inflight?.()) || 0) > 0;
+      const hooks = globalThis.__cifHooks;
+      const busy = () => performance.now() - watch.last < quietMs || (hooks?.inflight(watch.t0) ?? 0) > 0;
       while (watch.observer && performance.now() - start < capMs && busy()) {
         await new Promise((r) => setTimeout(r, 40));
       }
       watch.observer?.disconnect();
       watch.observer = null;
-      const h = window.wrappedJSObject.__cifHooks;
-      h?.setDialogPolicy(false, null);
-      let dialogs = [];
-      try { dialogs = h ? JSON.parse(String(h.takeDialogs()).slice(0, 50000)).slice(0, 20) : []; } catch {}
-      dialogs = dialogs.map((d) => ({ type: String(d?.type).slice(0, 10), message: String(d?.message ?? '').slice(0, 500), answer: String(d?.answer ?? '').slice(0, 600) }));
+      const h = globalThis.__cifHooks;
+      h?.close();
+      const dialogs = h ? h.takeDialogs() : [];
       const seen = new Set();
       const lines = [];
       let more = 0;

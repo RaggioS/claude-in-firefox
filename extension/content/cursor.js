@@ -22,6 +22,8 @@ if (!globalThis.__cifCursor && document.documentElement) {
     .path { position: absolute; height: 3px; background: hsl(0 75% 55% / .85); transform-origin: 0 50%; border-radius: 2px;
       animation: fade 1.2s ease-out forwards; }
     @keyframes fade { 70% { opacity: 1; } to { opacity: 0; } }`);
+  const hideSheet = new CSSStyleSheet();
+  hideSheet.replaceSync('.layer { visibility: hidden !important; }');
   root.adoptedStyleSheets = [sheet];
   root.innerHTML = `<div class="layer"><svg class="cursor" viewBox="0 0 24 24"><path d="M4 2l15 9.5-6.5 1.6L9.6 20z"
     fill="hsl(15 63% 60%)" stroke="#fff" stroke-width="1.6" stroke-linejoin="round"/></svg><div class="label"></div></div>`;
@@ -29,13 +31,11 @@ if (!globalThis.__cifCursor && document.documentElement) {
   const cursor = root.querySelector('.cursor');
   const label = root.querySelector('.label');
   const STYLE = 'display:block!important;position:fixed!important;inset:0!important;pointer-events:none!important;'
-    + 'z-index:2147483647!important;margin:0!important;border:0!important;padding:0!important;background:transparent!important;';
-  let hidden = false;
+    + 'z-index:2147483647!important;margin:0!important;border:0!important;padding:0!important;background:transparent!important;visibility:visible!important;opacity:1!important;';
   let labelTimer = null;
 
   const attach = () => {
-    const style = STYLE + `visibility:${hidden ? 'hidden' : 'visible'}!important`;
-    if (host.getAttribute('style') !== style) host.setAttribute('style', style);
+    if (host.getAttribute('style') !== STYLE) host.setAttribute('style', STYLE);
     if (host.getAttribute('popover') !== 'manual') host.setAttribute('popover', 'manual');
     if (!host.hasAttribute('data-cif-ignore')) host.setAttribute('data-cif-ignore', '');
     if (!host.isConnected) document.documentElement.append(host);
@@ -85,7 +85,8 @@ if (!globalThis.__cifCursor && document.documentElement) {
         resolve(true);
       }, 160));
     },
-    setHidden(h) { hidden = h; attach(); },
+    // Inside the closed shadow root, so the page cannot tell when the model takes a screenshot.
+    setHidden(h) { root.adoptedStyleSheets = h ? [sheet, hideSheet] : [sheet]; },
     remove() { observer.disconnect(); host.remove(); delete globalThis.__cifCursor; },
   };
   attach();
