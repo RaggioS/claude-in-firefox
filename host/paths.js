@@ -14,9 +14,25 @@ export const PROFILE_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[
 export const PIPE_RE = /^\\\\\.\\pipe\\cif-[0-9a-f]{32}$/;
 export const SECRET_RE = /^[0-9a-f]{64}$/;
 
+// Windows paths are case-insensitive: compare them lowercased.
+export function within(dir, file, win = IS_WIN) {
+  const [d, f, sep] = win ? [dir.toLowerCase(), file.toLowerCase(), '\\'] : [dir, file, path.sep];
+  return f === d || f.startsWith(d.endsWith(sep) ? d : d + sep);
+}
+
+// Windows has no owner-only mode: the folder is protected by the ACL it inherits, which only a folder in the
+// user's profile is known to restrict to the user (plus SYSTEM and administrators). The secret lives here.
+// (Setting an ACL ourselves would mean icacls: a second tool, localized account names, one more way to fail.)
+export const outsideProfile = (dir, home, win = IS_WIN) => win && !within(home, dir, win);
+
 export function ensureDir() {
   fs.mkdirSync(CIF_DIR, { recursive: true, mode: 0o700 });
-  if (!IS_WIN) fs.chmodSync(CIF_DIR, 0o700);
+  if (IS_WIN) {
+    const real = (p) => fs.realpathSync.native(p);
+    if (outsideProfile(real(CIF_DIR), real(os.homedir()))) {
+      throw new Error(`CIF_DIR (${CIF_DIR}) must be inside your user profile folder (${os.homedir()}): that is where Windows keeps other users out of it.`);
+    }
+  } else fs.chmodSync(CIF_DIR, 0o700);
 }
 
 export const socketPath = (profileId) => path.join(CIF_DIR, `${profileId}.sock`);

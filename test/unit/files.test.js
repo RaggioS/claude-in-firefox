@@ -4,8 +4,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import { execFileSync } from 'node:child_process';
 import path from 'node:path';
-import { readUploads, uploadRoots, within, winPathError, linkError } from '../../host/files.js';
-import { IS_WIN } from '../../host/paths.js';
+import { readUploads, uploadRoots, winPathError, linkError } from '../../host/files.js';
+import { IS_WIN, within, outsideProfile } from '../../host/paths.js';
 import { listShortcuts } from '../../host/shortcuts.js';
 
 const tmp = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'cif-files-')));
@@ -105,6 +105,14 @@ test('windows paths are compared case-insensitively, with the folder boundary ke
   assert.ok(!within('C:\\Users\\Me', 'C:\\Users\\Mel\\a.txt', true));
   assert.ok(within('C:\\', 'C:\\Temp', true));
   assert.ok(!within('/tmp/a', '/tmp/A/b', false));
+});
+
+test('windows: the cif folder must be inside the user profile', () => {
+  assert.equal(outsideProfile('C:\\Users\\Me\\AppData\\Local\\Temp\\cif', 'C:\\Users\\Me', true), false);
+  assert.equal(outsideProfile('c:\\users\\me\\.claude-in-firefox', 'C:\\Users\\Me', true), false);
+  assert.equal(outsideProfile('C:\\Temp\\cif', 'C:\\Users\\Me', true), true);
+  assert.equal(outsideProfile('C:\\Users\\Mel\\cif', 'C:\\Users\\Me', true), true);
+  assert.equal(outsideProfile('/tmp/cif', '/home/me', false), false, 'only Windows has the rule');
 });
 
 test('shortcuts: front matter description and prompt', () => {

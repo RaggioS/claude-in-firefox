@@ -12,7 +12,7 @@ export function dial(p, onMessage = () => {}, { timeoutMs = 0, ...decoderOpts } 
   return new Promise((resolve, reject) => {
     const s = net.connect(p.pipe ?? socketPath(p.profileId));
     s.setEncoding('utf8');
-    const t = timeoutMs && setTimeout(() => settle(new Error('Timed out connecting to Firefox.')), timeoutMs);
+    const t = timeoutMs && setTimeout(() => settle(Object.assign(new Error('Firefox did not answer in time.'), { code: 'ETIMEDOUT' })), timeoutMs);
     const settle = (err) => {
       clearTimeout(t);
       s.off('error', settle);
@@ -76,7 +76,7 @@ export class BrowserClient {
     // An oversized reply cannot be matched to its call: fail the pending calls now, not after the timeout,
     // but keep the connection (and with it the session and its tabs). The extension caps results below this.
     const socket = await dial(target, (msg) => this.onMessage(msg), { timeoutMs: 5000, maxLine: 64 * 1024 * 1024, onOversize: () => this.failPending('The reply from Firefox was too large. Ask for less at once.') })
-      .catch((e) => { throw new Error(`Cannot reach Firefox (${e.code}). Is Firefox running with the extension enabled?`); });
+      .catch((e) => { throw new Error(`Cannot reach Firefox (${e.code ?? 'error'}${e.code === 'EAUTH' || e.code === 'ETIMEDOUT' ? `: ${e.message}` : ''}). Is Firefox running with the extension enabled?`); });
     this.profileId = target.profileId;
     socket.on('close', () => {
       this.socket = null;

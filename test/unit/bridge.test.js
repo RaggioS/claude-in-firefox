@@ -184,6 +184,15 @@ test('windows discovery: metadata files with a valid pipe and secret, nothing el
   }
 });
 
+test('auth: a host that never answers the challenge times out with a code', { skip: IS_WIN }, async () => {
+  const id = 'dddddddd-2222-4333-8444-555555555555';
+  const silent = net.createServer((sock) => sock.on('error', () => {}));
+  await listen(silent, socketPath(id));
+  try {
+    await assert.rejects(dial({ profileId: id, secret: newSecret() }, () => {}, { timeoutMs: 100 }), (e) => e.code === 'ETIMEDOUT' && /did not answer/.test(e.message));
+  } finally { silent.close(); }
+});
+
 test('auth: the proofs are bound to role and both nonces', () => {
   const secret = newSecret();
   const [a, b] = [newNonce(), newNonce()];

@@ -33,17 +33,21 @@ That is all. Run `node <plugin dir>/host/cif.js doctor` to check the setup.
 The first call registers the native messaging host for your user: the key
 `HKCU\Software\Mozilla\NativeMessagingHosts\claude_in_firefox` points to a manifest in
 `%USERPROFILE%\.claude-in-firefox`, next to a small `native-host.bat` that starts Node. Nothing needs administrator
-rights. `cif doctor` shows the registry value.
+rights. `cif doctor` shows whether the key points to this install.
 
-- Uninstall: `node <plugin dir>\host\cif.js uninstall` deletes the registry key, the manifest and the `.bat`. Then
+- Uninstall: `node <plugin dir>\host\cif.js uninstall` deletes the registry key (when it points to this install), the manifest and the `.bat`. Then
   remove the plugin and the extension (about:addons).
-- `doctor` says `registry: missing`: run `node <plugin dir>\host\cif.js install`.
-- `doctor` warns about a stale 32-bit entry (`WOW6432Node`): delete it with the `reg delete` command it prints. A
-  32-bit Firefox would read that entry instead of the right one.
+- `doctor` says the registry entry is missing or points to another install: run `node <plugin dir>\host\cif.js install`.
 - Firefox cannot start the host although the registry is right: the `.bat` is blocked. The policy "Prevent access to
   the command prompt" with "Disable the command prompt script processing also" set to Yes (`DisableCMD` = 1), or an
   AppLocker or WDAC script rule, stops batch files. Ask your administrator to allow
   `%USERPROFILE%\.claude-in-firefox\native-host.bat`, or to set `DisableCMD` to 2.
+- Firefox starts the `.bat` with `cmd.exe /s/c`, without `/d`, so a command in the `AutoRun` value of
+  `HKCU\Software\Microsoft\Command Processor` (or the same key in HKLM) runs first. If it prints anything, the
+  native messaging channel breaks and the extension never connects. Remove the output or the `AutoRun` command;
+  the plugin cannot prevent it.
+- `CIF_DIR` must be inside your user profile folder: Windows has no owner-only mode, and the profile's
+  permissions are what keep other users away from the secret in it.
 - Firefox is not found: the plugin looks in App Paths and in the usual install folders. Install Firefox from
   mozilla.org; the Microsoft Store (MSIX) version is not supported.
 

@@ -5,7 +5,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { CIF_DIR, IS_WIN } from './paths.js';
+import { CIF_DIR, IS_WIN, within } from './paths.js';
 
 export const MAX_UPLOAD = 10 * 1024 * 1024;
 const SECRET = /^(\.env(\..*)?|id_(rsa|dsa|ecdsa|ed25519)(\.pub)?|\.netrc|\.npmrc|\.pypirc|\.git-credentials|credentials(\.json)?|\.?htpasswd|.*\.env|kubeconfig|service[-_]?account.*\.json|secrets?\..*|.*\.(pem|key|p8|p12|pfx|jks|keystore|kdbx|gpg|asc|ppk|ovpn|tfstate(\.backup)?|sqlite3?|db))$/i;
@@ -24,12 +24,6 @@ const TYPES = {
 // On Windows there is no fallback to the JS version: it keeps short names and trailing dots, which would dodge
 // the name checks, so a path native cannot resolve is refused.
 const real = (p) => { try { return (IS_WIN ? fs.realpathSync.native : fs.realpathSync)(p); } catch { return null; } };
-// Windows paths are case-insensitive: compare them lowercased.
-export function within(dir, file, win = IS_WIN) {
-  const [d, f, sep] = win ? [dir.toLowerCase(), file.toLowerCase(), '\\'] : [dir, file, path.sep];
-  return f === d || f.startsWith(d.endsWith(sep) ? d : d + sep);
-}
-
 // Windows path shapes that skip the root checks or reach beyond the local drive: `\\?\` and `\\.\` device paths,
 // UNC shares (opening one sends the user's credentials to that server), alternate data streams
 // (`C:\x\a.txt:stream`) and drive-less rooted paths such as `/c/Users/...` from Git Bash. Returns the reason or null.
