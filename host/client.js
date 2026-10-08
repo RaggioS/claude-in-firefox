@@ -3,7 +3,7 @@ import net from 'node:net';
 import { encodeLine, lineDecoder } from './framing.js';
 import { listProfiles, socketPath } from './paths.js';
 
-const NOT_CONNECTED = 'Firefox is not connected. Make sure Firefox is running with the Claude in Firefox extension enabled (run `cif doctor` to check the setup).';
+const NOT_CONNECTED = 'Firefox is not connected. Make sure Firefox is running with the Claude for Firefox extension enabled (run `cif doctor` to check the setup).';
 
 // Profiles whose host answers on its socket (a crashed Firefox can leave a stale socket file behind).
 export async function liveProfiles() {
@@ -108,7 +108,7 @@ export class BrowserClient {
     const sockets = [];
     try {
       return await new Promise((resolve, reject) => {
-        const timer = setTimeout(() => reject(new Error('No browser was selected within 2 minutes. Ask the user to click the Claude in Firefox notification in the Firefox they want to use, then try again.')), timeoutMs);
+        const timer = setTimeout(() => reject(new Error('No browser was selected within 2 minutes. Ask the user to click the Claude for Firefox notification in the Firefox they want to use, then try again.')), timeoutMs);
         let failed = 0;
         for (const p of live) {
           const s = net.connect(socketPath(p.profileId));

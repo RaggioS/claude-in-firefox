@@ -30,8 +30,8 @@ const sessions = new Map(); // sid -> { tabs: Set<number>, groupId, windowId, la
 // restarts, so neither a reconnect nor any tool call can get around it.
 let hold = null;
 const HOLD_ERRORS = {
-  paused: 'The user paused Claude in Firefox from the toolbar. Wait until the user resumes it, then try again.',
-  stopped: 'The user pressed Stop in Firefox. Do not continue in the browser unless the user asks you to. To allow it again, the user must press Resume in the Claude in Firefox toolbar button.',
+  paused: 'The user paused Claude for Firefox from the toolbar. Wait until the user resumes it, then try again.',
+  stopped: 'The user pressed Stop in Firefox. Do not continue in the browser unless the user asks you to. To allow it again, the user must press Resume in the Claude for Firefox toolbar button.',
 };
 function setHold(value) {
   hold = value;
@@ -175,7 +175,7 @@ function pairRequest(sid, id) {
   const nid = `cif-pair-${crypto.randomUUID()}`;
   pairs.set(nid, { sid, id });
   browser.notifications.create(nid, {
-    type: 'basic', iconUrl: 'icons/icon.svg', title: 'Claude in Firefox',
+    type: 'basic', iconUrl: 'icons/icon.svg', title: 'Claude for Firefox',
     message: `Claude Code wants to use a browser. Click here to use this one (${profile.label}).`,
   }).catch(() => pairs.delete(nid));
 }
@@ -258,7 +258,7 @@ function updateBadge() {
   const n = sessions.size;
   browser.browserAction.setBadgeText({ text: hold === 'paused' ? '⏸' : hold === 'stopped' ? '■' : n ? String(n) : '' });
   browser.browserAction.setBadgeBackgroundColor({ color: '#d97757' });
-  browser.browserAction.setTitle({ title: n ? `Claude in Firefox — ${n} active session${n > 1 ? 's' : ''}` : 'Claude in Firefox — idle' });
+  browser.browserAction.setTitle({ title: n ? `Claude for Firefox — ${n} active session${n > 1 ? 's' : ''}` : 'Claude for Firefox — idle' });
 }
 
 setInterval(() => {
@@ -867,7 +867,7 @@ async function attend(tab, kind) {
   let host = '';
   try { host = new URL(tab.url).hostname; } catch {}
   browser.notifications.create(`cif-attention-${tab.id}`, {
-    type: 'basic', iconUrl: 'icons/icon.svg', title: 'Claude in Firefox',
+    type: 'basic', iconUrl: 'icons/icon.svg', title: 'Claude for Firefox',
     message: `${host} shows a ${kind}. If it needs you (credentials, CAPTCHA, payment), take over in the Claude window.`,
   }).catch(() => {});
   return `\n\nNote: this page shows a ${kind}. If it needs the user's own credentials, a CAPTCHA or a payment, ask the user to complete this step in Firefox (the Claude window is highlighted for them), then continue.`;
