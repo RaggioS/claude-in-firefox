@@ -55,4 +55,4 @@ the same as Claude in Chrome (`mcp__claude-in-chrome__*`), so everything you kno
 - The tools start Firefox if it is closed. The first time, if the extension is missing, Firefox shows an
   install prompt for "Claude for Firefox": ask the user to click Add.
 - `node <plugin>/host/cif.js doctor` shows the native host, Firefox and the connected profiles.
-- Requirements: Firefox 156 or later, Node 20 or later, macOS or Linux.
+- Requirements: Firefox 156 or later, Node 20 or later, macOS (verified), Windows (supported, verified only in CI) or Linux (best effort).

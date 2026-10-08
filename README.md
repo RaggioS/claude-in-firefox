@@ -7,7 +7,13 @@ and no separate profile are needed.
 
 ## Install
 
-You need Firefox 156 or later, Node 20 or later, and macOS or Linux.
+You need Firefox 156 or later (the regular installer from mozilla.org, not the Microsoft Store version), Node 20 or
+later, and one of:
+
+- macOS: verified.
+- Windows 10 or later: supported, but verified only by the unit tests in CI (`.github/workflows/windows.yml`), not yet
+  on a real machine. Please report problems.
+- Linux: best effort, not tested.
 
 ```
 /plugin marketplace add RaggioS/claude-in-firefox
@@ -22,11 +28,31 @@ Then ask Claude Code to do something in the browser. On the first call the plugi
 
 That is all. Run `node <plugin dir>/host/cif.js doctor` to check the setup.
 
+### Windows
+
+The first call registers the native messaging host for your user: the key
+`HKCU\Software\Mozilla\NativeMessagingHosts\claude_in_firefox` points to a manifest in
+`%USERPROFILE%\.claude-in-firefox`, next to a small `native-host.bat` that starts Node. Nothing needs administrator
+rights. `cif doctor` shows the registry value.
+
+- Uninstall: `node <plugin dir>\host\cif.js uninstall` deletes the registry key, the manifest and the `.bat`. Then
+  remove the plugin and the extension (about:addons).
+- `doctor` says `registry: missing`: run `node <plugin dir>\host\cif.js install`.
+- `doctor` warns about a stale 32-bit entry (`WOW6432Node`): delete it with the `reg delete` command it prints. A
+  32-bit Firefox would read that entry instead of the right one.
+- Firefox cannot start the host although the registry is right: the `.bat` is blocked. The policy "Prevent access to
+  the command prompt" with "Disable the command prompt script processing also" set to Yes (`DisableCMD` = 1), or an
+  AppLocker or WDAC script rule, stops batch files. Ask your administrator to allow
+  `%USERPROFILE%\.claude-in-firefox\native-host.bat`, or to set `DisableCMD` to 2.
+- Firefox is not found: the plugin looks in App Paths and in the usual install folders. Install Firefox from
+  mozilla.org; the Microsoft Store (MSIX) version is not supported.
+
 ## How it works
 
 ```
 Claude Code ──stdio──▶ MCP server (one per session)
-                         │ unix socket in ~/.claude-in-firefox (0700)
+                         │ unix socket in ~/.claude-in-firefox (0700);
+                         │ a named pipe on Windows
                          ▼
                     native host (started by Firefox)
                          │ native messaging
@@ -64,8 +90,10 @@ Claude Code ──stdio──▶ MCP server (one per session)
 - `file_upload` only reads files from the session's working folder, Claude's private temporary folder, the
   screenshots saved with `save_to_disk` or folders you list in `CIF_UPLOAD_DIRS`. It never reads hidden or
   credential files, files that contain private keys, or files with several hard links.
-- There are no network listeners and no telemetry. Any process running as your user can reach the socket
-  directory, the same as with Claude in Chrome's native host.
+- There are no network listeners and no telemetry. On macOS and Linux, any process running as your user can reach
+  the socket directory, the same as with Claude in Chrome's native host. On Windows the native host listens on a
+  named pipe with a random name that other local processes may be able to open; the host answers only a client that
+  proves it knows a random secret, kept in a file in your profile folder, and the client checks the same of the host.
 
 ## Additions over Claude in Chrome
 
@@ -83,8 +111,8 @@ Claude Code ──stdio──▶ MCP server (one per session)
 
 ```
 npm install          # web-ext only
-npm test             # unit tests
-npm run e2e          # temporary Firefox profile + fixture server, every tool end to end
+npm test             # unit tests (also run on Windows in CI)
+npm run e2e          # temporary Firefox profile + fixture server, every tool end to end (Windows: Actions > Windows > Run workflow)
 npm run lint:ext
 AMO_JWT_ISSUER=... AMO_JWT_SECRET=... npm run sign   # signed XPI in dist/ (unlisted AMO channel)
 ```
