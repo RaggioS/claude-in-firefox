@@ -117,8 +117,13 @@ export function readUploads(paths, roots = uploadRoots()) {
       if (st.nlink > 1) throw new Error(`File not allowed: ${p}. Files with several hard links are refused.`);
       total += st.size;
       if (total > MAX_UPLOAD) throw new Error('The files of one call must stay under 10 MB in total.');
-      data = fs.readFileSync(fd);
-      total += data.length - st.size; // the file may have grown since fstat
+      // Read at most one byte past the budget: a file that grows after fstat cannot exhaust memory.
+      const cap = MAX_UPLOAD - (total - st.size) + 1;
+      const buf = Buffer.allocUnsafe(cap);
+      let n = 0;
+      for (let k; n < cap && (k = fs.readSync(fd, buf, n, cap - n, null)) > 0;) n += k;
+      data = buf.subarray(0, n);
+      total += n - st.size; // the file may have grown or shrunk since fstat
       if (total > MAX_UPLOAD) throw new Error('The files of one call must stay under 10 MB in total.');
     } finally { fs.closeSync(fd); }
     if (SECRET_CONTENT.test(data.subarray(0, 4096).toString('latin1'))) {

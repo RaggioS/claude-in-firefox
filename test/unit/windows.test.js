@@ -39,6 +39,7 @@ test('pipe names are random, in the pipe namespace and recognised by discovery',
 test('reg export parsing: escapes, BOM, missing value', () => {
   assert.equal(parseRegExport('\uFEFFWindows Registry Editor Version 5.00\r\n\r\n[HKEY_CURRENT_USER\\Software\\x]\r\n@="C:\\\\Users\\\\Zoë \\"q\\"\\\\a.json"\r\n'), 'C:\\Users\\Zoë "q"\\a.json');
   assert.equal(parseRegExport('Windows Registry Editor Version 5.00\r\n\r\n[HKEY_CURRENT_USER\\Software\\x]\r\n"name"="v"\r\n'), null);
+  assert.equal(parseRegExport('Windows Registry Editor Version 5.00\r\n\r\n[HKEY_CURRENT_USER\\Software\\x]\r\n"name"="v"\r\n\r\n[HKEY_CURRENT_USER\\Software\\x\\sub]\r\n@="C:\\\\other.json"\r\n'), null, 'a subkey default is not the key default');
 });
 
 // The registration check reads the key byte-safe: a non-ASCII path must round-trip exactly on real Windows.

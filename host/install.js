@@ -69,7 +69,9 @@ const reg = (...args) => execFileSync(system32('reg.exe'), args, { encoding: 'ut
 
 // Default value of a .reg export (UTF-16 text): `@="C:\\path"` with \\ and \" escaped. null when absent.
 export function parseRegExport(text) {
-  const m = /^@="((?:[^"\\]|\\.)*)"\s*$/m.exec(text.replace(/^\uFEFF/, ''));
+  // Only the first section is the key itself; later sections are its subkeys.
+  const first = text.replace(/^\uFEFF/, '').split(/^\[/m).slice(0, 2).join('[');
+  const m = /^@="((?:[^"\\]|\\.)*)"\s*$/m.exec(first);
   return m ? m[1].replace(/\\(.)/g, '$1') : null;
 }
 

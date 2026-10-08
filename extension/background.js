@@ -478,8 +478,21 @@ browser.webNavigation.onCommitted.addListener(({ tabId, frameId, url }) => {
 
 // New document in a session tab: put the indicator back.
 browser.webNavigation.onCompleted.addListener(({ tabId, frameId, url }) => {
-  if (frameId === 0 && sessionOfTab(tabId)[1] && isWeb(url) && !CifPolicy.check(url, denyList)) showIndicator(tabId);
+  if (frameId !== 0 || !sessionOfTab(tabId)[1] || !isWeb(url) || CifPolicy.check(url, denyList)) return;
+  showIndicator(tabId);
+  if (!acting.has(tabId) && !navigating.has(tabId)) lateAttention(tabId);
 });
+
+// A page that needs the user can load after the action that caused it returned (a redirect from a timer, a
+// slow login): the session's next tool result carries the note, so the model still asks the user.
+async function lateAttention(tabId) {
+  const [sid, s] = sessionOfTab(tabId);
+  try {
+    const kind = await agent({ sid, s }, tabId, 'attention');
+    const note = await attend(await browser.tabs.get(tabId), kind);
+    if (note) (s.pending ??= []).push(`Tab ${tabId} loaded a new page meanwhile.${note.replace(/^\n\n/, ' ')}`);
+  } catch {}
+}
 
 // Files a session tab downloads, for list_downloads: only right after Claude acted in that tab, and only
 // when the tab itself requested the file (its network log) or made it (blob:/data: of its page). The
@@ -1661,12 +1674,14 @@ async function runTool(ctx, name, input, host = {}) {
     // Files of a call that failed (or of batch items after a failing one) are never taken: drop them.
     dropStash(sid, [host.files, ...Object.values(host.items ?? {}).map((i) => i?.files)]);
   }
-  if (r.content) return r;
+  const late = ctx.s.pending?.splice(0).map(textBlock) ?? [];
+  if (r.content) return { ...r, content: [...r.content, ...late] };
   const content = [textBlock(r.text)];
   if (r.context !== 'none') content.push(textBlock(await tabContext(ctx.s, r.context === 'executed' ? ctx.tabId : null)));
   for (const data of r.images ?? []) content.push(imageBlock(data, input.save_to_disk));
   if (r.nudge) content.push(textBlock(NUDGE));
   for (const t of r.extra ?? []) content.push(textBlock(t));
+  content.push(...late);
   return { content };
 }
 

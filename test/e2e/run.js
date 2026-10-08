@@ -19,10 +19,6 @@ const { SHORTCUTS_DIR } = await import('../../host/shortcuts.js');
 const manifestFile = path.join(manifestDir(), 'claude_in_firefox.json');
 let userManifest = null;
 try { userManifest = fs.readFileSync(manifestFile, 'utf8'); } catch {}
-// On Windows Firefox finds the manifest through the registry, which the run points at its own manifest. The
-// user's key is saved with reg export (UTF-16 file, never round-tripped through text) and imported back.
-const regBackup = path.join(os.tmpdir(), `cif-e2e-registry-${process.pid}.reg`);
-const hadRegistration = win && saveRegistration(regBackup);
 
 const root = fileURLToPath(new URL('../..', import.meta.url));
 const B = 'http://127.0.0.1:8765';
@@ -89,6 +85,10 @@ const webExt = spawn(process.execPath, [path.join(root, 'node_modules/web-ext/bi
   stdio: 'ignore', env: { ...process.env, ...(win ? { TEMP: cifDir, TMP: cifDir } : { TMPDIR: cifDir }) },
 });
 
+// On Windows Firefox finds the manifest through the registry, which the run points at its own manifest. The
+// user's key is saved with reg export (UTF-16 file, never round-tripped through text) and imported back.
+const regBackup = path.join(os.tmpdir(), `cif-e2e-registry-${process.pid}.reg`);
+const hadRegistration = win && saveRegistration(regBackup);
 try {
   for (let i = 0; i < 120 && !listProfiles().length; i++) await sleep(250);
   assert.ok(listProfiles().length, 'extension connected to the native host');
@@ -501,7 +501,14 @@ try {
     const t = Number(/tabId (\d+)/.exec(textOf(await other.call('tabs_context_mcp', { createIfEmpty: true })))[1]);
     await other.call('navigate', { url: `${B}/actions`, tabId: t });
     const ref = /button "Sign in later" \[(ref_\d+)\]/.exec(textOf(await other.call('read_page', { tabId: t, filter: 'interactive' })))[1];
-    assert.match(textOf(await other.call('computer', { action: 'left_click', ref, tabId: t })), /this page shows a login form/);
+    // Background tabs delay the page's 300 ms timer to 1 s or more: the redirect may land after the click
+    // returned. Then the session's next result carries the note.
+    let flagged = textOf(await other.call('computer', { action: 'left_click', ref, tabId: t }));
+    for (let i = 0; i < 20 && !/this page shows a login form/.test(flagged); i++) {
+      await sleep(250);
+      flagged = textOf(await other.call('tabs_context_mcp', {}));
+    }
+    assert.match(flagged, /this page shows a login form/);
     const r = Number(/Tab ID: (\d+)/.exec(textOf(await other.call('tabs_create_mcp')))[1]);
     await other.call('navigate', { url: `${B}/bye`, tabId: r });
     assert.match(textOf(await other.call('resize_window', { tabId: r, width: 800, height: 600 })), /moved to a window of its own/);
