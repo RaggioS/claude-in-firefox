@@ -40,6 +40,7 @@ if (!globalThis.__cifHooks) {
     } catch { return '[unprintable]'; }
   };
   const push = (level, args, source) => {
+    if (!consoleOn) return; // after uninstall(), a wrapper the page kept in its own chain records nothing
     buf.push({ t: Date.now(), level, source, text: Array.prototype.map.call(args, (a) => fmt(a)).join(' ').slice(0, 4000) });
     if (buf.length > MAX) buf.shift();
   };
@@ -125,6 +126,7 @@ if (!globalThis.__cifHooks) {
     // Session over: the page gets its own functions back and nothing is captured any more.
     uninstall() {
       policy = { active: false, accept: false, text: null, until: 0 };
+      consoleOn = false;
       for (const { obj, name, orig, mine } of installed) if (obj[name] === mine) obj[name] = orig;
       window.removeEventListener('error', onError);
       window.removeEventListener('unhandledrejection', onRejection);

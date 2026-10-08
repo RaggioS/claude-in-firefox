@@ -65,6 +65,7 @@ const imageBlock = (data, save) => ({ type: 'image', mimeType: 'image/jpeg', dat
 async function init() {
   const s = await browser.storage.local.get(['profileId', 'label', 'denyList', 'audit', 'hold']);
   hold = HOLD_ERRORS[s.hold] ? s.hold : null;
+  updateBadge(); // a hold kept from before the restart shows at once
   profile = { profileId: s.profileId || crypto.randomUUID(), label: s.label || 'Firefox' };
   denyList = s.denyList ?? CifPolicy.STARTER_DENY_LIST;
   audit.push(...(s.audit ?? []));
