@@ -49,40 +49,49 @@ if (!globalThis.__cifHooks) {
     return line.slice(line.lastIndexOf('@') + 1);
   };
 
+  // Every replaced page function, so uninstall() can put the original back (only where ours is still there).
+  const installed = [];
+  const wrap = (obj, name, fn) => {
+    const orig = obj[name];
+    exportFunction(fn(orig), obj, { defineAs: name });
+    // Read back through the same path uninstall() reads: the value exportFunction returns is another wrapper.
+    installed.push({ obj, name, orig, mine: obj[name] });
+  };
+
+  const onError = (e) => push('exception', [e.error ?? e.message], e.filename ? `${e.filename}:${e.lineno}:${e.colno}` : '');
+  const onRejection = (e) => push('exception', ['Uncaught (in promise)', e.reason], '');
   function enableConsole() {
     if (consoleOn) return;
     consoleOn = true;
     for (const level of ['log', 'info', 'warn', 'error', 'debug']) {
-      const orig = page.console[level];
-      exportFunction(function (...args) { push(level, args, caller()); return Reflect.apply(orig, page.console, args); }, page.console, { defineAs: level });
+      wrap(page.console, level, (orig) => function (...args) { push(level, args, caller()); return Reflect.apply(orig, page.console, args); });
     }
-    window.addEventListener('error', (e) => push('exception', [e.error ?? e.message], e.filename ? `${e.filename}:${e.lineno}:${e.colno}` : ''));
-    window.addEventListener('unhandledrejection', (e) => push('exception', ['Uncaught (in promise)', e.reason], ''));
+    window.addEventListener('error', onError);
+    window.addEventListener('unhandledrejection', onRejection);
   }
 
   const note = (type, message, answer) => {
     dialogs.push({ type, message: String(message ?? '').slice(0, 500), answer });
     if (dialogs.length > 20) dialogs.shift();
   };
-  const orig = { alert: page.alert, confirm: page.confirm, prompt: page.prompt };
-  exportFunction(function alert(message) {
-    if (!answering()) return Reflect.apply(orig.alert, page, [message]);
+  wrap(page, 'alert', (orig) => function alert(message) {
+    if (!answering()) return Reflect.apply(orig, page, [message]);
     note('alert', message, 'closed');
-  }, page, { defineAs: 'alert' });
-  exportFunction(function confirm(message) {
-    if (!answering()) return Reflect.apply(orig.confirm, page, [message]);
+  });
+  wrap(page, 'confirm', (orig) => function confirm(message) {
+    if (!answering()) return Reflect.apply(orig, page, [message]);
     const yes = policy.accept;
     policy.accept = false;
     note('confirm', message, yes ? 'accepted (OK)' : 'dismissed (Cancel)');
     return yes;
-  }, page, { defineAs: 'confirm' });
-  exportFunction(function prompt(message, value) {
-    if (!answering()) return Reflect.apply(orig.prompt, page, [message, value]);
+  });
+  wrap(page, 'prompt', (orig) => function prompt(message, value) {
+    if (!answering()) return Reflect.apply(orig, page, [message, value]);
     const answer = policy.accept ? String(policy.text ?? value ?? '') : null;
     policy.accept = false;
     note('prompt', message, answer == null ? 'dismissed (Cancel)' : `answered "${answer.slice(0, 200)}"`);
     return answer;
-  }, page, { defineAs: 'prompt' });
+  });
 
   const track = () => {
     if (!answering()) return () => {};
@@ -91,21 +100,18 @@ if (!globalThis.__cifHooks) {
     let done = false;
     return () => { if (!done) { done = true; requests.splice(requests.indexOf(entry), 1); } };
   };
-  const origFetch = page.fetch;
-  exportFunction(function fetch(...args) {
+  wrap(page, 'fetch', (orig) => function fetch(...args) {
     const done = track();
     let p;
-    try { p = Reflect.apply(origFetch, page, args); } catch (e) { done(); throw e; }
+    try { p = Reflect.apply(orig, page, args); } catch (e) { done(); throw e; }
     p.then(exportFunction(done, page), exportFunction(done, page));
     return p;
-  }, page, { defineAs: 'fetch' });
-  const proto = page.XMLHttpRequest.prototype;
-  const origSend = proto.send;
-  exportFunction(function send(...args) {
+  });
+  wrap(page.XMLHttpRequest.prototype, 'send', (orig) => function send(...args) {
     const done = track();
     this.addEventListener('loadend', exportFunction(done, page), { once: true });
-    try { return Reflect.apply(origSend, this, args); } catch (e) { done(); throw e; }
-  }, proto, { defineAs: 'send' });
+    try { return Reflect.apply(orig, this, args); } catch (e) { done(); throw e; }
+  });
 
   globalThis.__cifHooks = {
     enableConsole,
@@ -116,5 +122,14 @@ if (!globalThis.__cifHooks) {
     close() { policy = { active: false, accept: false, text: null, until: 0 }; },
     inflight: (since) => requests.filter((r) => r.t >= since).length,
     takeDialogs: () => dialogs.splice(0),
+    // Session over: the page gets its own functions back and nothing is captured any more.
+    uninstall() {
+      policy = { active: false, accept: false, text: null, until: 0 };
+      for (const { obj, name, orig, mine } of installed) if (obj[name] === mine) obj[name] = orig;
+      window.removeEventListener('error', onError);
+      window.removeEventListener('unhandledrejection', onRejection);
+      buf.length = 0;
+      delete globalThis.__cifHooks;
+    },
   };
 }

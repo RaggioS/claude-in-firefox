@@ -188,7 +188,6 @@ if (!globalThis.__cifInput) {
       return { value: '' };
     },
 
-    // frameId of the focused iframe, so keys and text go where the caret is.
     // Puts files (base64) into the file input of a ref (Chrome's file_upload).
     setFiles(ref, list) {
       const el = globalThis.__cifA11y?.resolve(ref);

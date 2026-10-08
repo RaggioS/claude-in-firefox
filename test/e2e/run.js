@@ -1,5 +1,6 @@
 // End-to-end: temporary Firefox profile (web-ext) + extension + native host + MCP server over stdio.
-// Installs the native host manifest for the current checkout. Closes Firefox when done.
+// Runs with a temporary CIF_DIR (sockets, host wrapper, shortcuts), points the native host manifest at this
+// checkout for the run and puts the user's manifest back afterwards. Closes Firefox when done.
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -7,8 +8,16 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import assert from 'node:assert/strict';
 import { startFixtures } from './fixtures.js';
-import { ensureNativeManifest } from '../../host/install.js';
-import { listProfiles } from '../../host/paths.js';
+
+// /tmp, not os.tmpdir(): socket paths must stay under the 104-byte limit of macOS.
+const cifDir = fs.mkdtempSync('/tmp/cif-e2e-');
+process.env.CIF_DIR = cifDir;
+const { ensureNativeManifest, manifestDir } = await import('../../host/install.js');
+const { listProfiles } = await import('../../host/paths.js');
+const { SHORTCUTS_DIR } = await import('../../host/shortcuts.js');
+const manifestFile = path.join(manifestDir(), 'claude_in_firefox.json');
+let userManifest = null;
+try { userManifest = fs.readFileSync(manifestFile, 'utf8'); } catch {}
 
 const root = fileURLToPath(new URL('../..', import.meta.url));
 const B = 'http://127.0.0.1:8765';
@@ -53,7 +62,7 @@ ensureNativeManifest();
 // Plain-http traffic to other hosts goes through the fixture server, which plays www.paypal.com (on the deny-list).
 // Downloads of the temporary profile go to a temporary folder, never to the user's Downloads.
 const downloadDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cif-e2e-dl-'));
-const shortcutFile = path.join(os.homedir(), '.claude-in-firefox', 'shortcuts', 'e2e-summary.md');
+const shortcutFile = path.join(SHORTCUTS_DIR, 'e2e-summary.md');
 fs.mkdirSync(path.dirname(shortcutFile), { recursive: true, mode: 0o700 });
 const prefs = [`browser.download.dir=${downloadDir}`, 'browser.download.folderList=2', 'browser.download.useDownloadDir=true',
   'browser.download.always_ask_before_handling_new_types=false', 'network.proxy.type=1', 'network.proxy.http=127.0.0.1', 'network.proxy.http_port=8765', 'dom.security.https_first=false',
@@ -386,6 +395,21 @@ try {
     for (const id of ids) await mcp.call('tabs_close_mcp', { tabId: id });
   });
 
+  await step('session end gives the tab back clean', async () => {
+    const probe = async () => JSON.parse(await (await fetch(`${B}/api/probe-last`)).text());
+    const other = mcpClient();
+    await other.rpc('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'e2e3', version: '0' } });
+    const t = Number(/tabId (\d+)/.exec(textOf(await other.call('tabs_context_mcp', { createIfEmpty: true })))[1]);
+    await other.call('navigate', { url: `${B}/probe`, tabId: t });
+    await other.call('computer', { action: 'left_click', coordinate: [20, 20], tabId: t });
+    await sleep(500);
+    const during = await probe();
+    assert.ok(during.overlays >= 1 && during.alert === 1, `while Claude works: ${JSON.stringify(during)}`);
+    other.proc.kill();
+    await sleep(1500);
+    assert.deepEqual(await probe(), { overlays: 0, alert: 0 });
+  });
+
   await step('second session is isolated from the first', async () => {
     const other = mcpClient();
     await other.rpc('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'e2e2', version: '0' } });
@@ -400,7 +424,9 @@ try {
   fixtures.close();
   await sleep(1000);
   fs.rmSync(downloadDir, { recursive: true, force: true });
-  fs.rmSync(shortcutFile, { force: true });
+  fs.rmSync(cifDir, { recursive: true, force: true });
+  if (userManifest == null) fs.rmSync(manifestFile, { force: true });
+  else fs.writeFileSync(manifestFile, userManifest);
 }
 
 for (const r of results) console.log(r.join('  '));

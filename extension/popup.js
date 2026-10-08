@@ -7,17 +7,18 @@ async function send(cmd) {
   render(await browser.runtime.sendMessage({ type: 'popup', cmd }));
 }
 
-function render({ sessions, audit }) {
+// Pause and Stop hold every session, also later ones, until Resume.
+function render({ hold, sessions, audit }) {
   const active = sessions.length > 0;
-  const paused = active && sessions.every((s) => s.paused);
-  $('dot').classList.toggle('on', active && !paused);
-  $('status').textContent = !active ? 'Idle' : paused ? 'Paused' : `Working — ${sessions.length} session${sessions.length > 1 ? 's' : ''}`;
-  $('pause').textContent = paused ? 'Resume' : 'Pause';
-  $('pause').disabled = !active;
-  $('stop').disabled = !active;
+  $('dot').classList.toggle('on', active && !hold);
+  $('status').textContent = hold === 'stopped' ? 'Stopped — Claude cannot use Firefox until you resume'
+    : hold === 'paused' ? 'Paused' : !active ? 'Idle' : `Working — ${sessions.length} session${sessions.length > 1 ? 's' : ''}`;
+  $('pause').textContent = hold ? 'Resume' : 'Pause';
+  $('pause').disabled = !hold && !active;
+  $('stop').disabled = hold === 'stopped';
   $('sessions').replaceChildren(...(active ? sessions.map((s) => {
     const box = el('div', 'session');
-    box.append(el('div', '', `${s.paused ? '⏸ ' : ''}${s.recording ? `● recording ${s.recording} · ` : ''}${s.tabs.length} tab${s.tabs.length === 1 ? '' : 's'}`));
+    box.append(el('div', '', `${hold === 'paused' ? '⏸ ' : ''}${s.recording ? `● recording ${s.recording} · ` : ''}${s.tabs.length} tab${s.tabs.length === 1 ? '' : 's'}`));
     for (const t of s.tabs) box.append(el('small', '', `${t.title} — ${t.host}`), el('br'));
     return box;
   }) : [el('div', 'empty', 'No active session.')]));

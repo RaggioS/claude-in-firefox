@@ -39,8 +39,11 @@ Claude Code ──stdio──▶ MCP server (one per session)
 - An orange frame with a **Stop** button marks the tabs Claude works in. An orange cursor shows each click
   and each piece of typing. The toolbar button shows the active sessions and a timeline of recent actions,
   and has **Pause** and **Stop** buttons.
-- Nothing runs in your tabs while Claude is idle. A session ends when Claude Code exits, after 15 minutes
-  without activity, or when you press Stop.
+- Pause and Stop hold every session, including ones that start later, and Firefox restarts too. Stop also
+  ends the sessions. Only **Resume** in the toolbar button lets Claude use Firefox again.
+- A session ends when Claude Code exits, after 15 minutes without activity, or when you press Stop. Its tabs
+  are then ungrouped and returned to you, with Claude's frame, cursor and page hooks removed. Nothing runs in
+  your tabs outside a session.
 
 ## Privacy and safety
 
@@ -52,8 +55,9 @@ Claude Code ──stdio──▶ MCP server (one per session)
 - The audit log keeps the tool, the action and Claude's own summary. It never stores typed text.
 - In network logs, header values outside a short allow-list are redacted, as are secret-looking query
   values.
-- `file_upload` only reads files from the session's working folder, Claude's temporary folders or folders
-  you list in `CIF_UPLOAD_DIRS`. It never reads hidden or credential files.
+- `file_upload` only reads files from the session's working folder, Claude's private temporary folder, the
+  screenshots saved with `save_to_disk` or folders you list in `CIF_UPLOAD_DIRS`. It never reads hidden or
+  credential files, or files that contain private keys.
 - There are no network listeners and no telemetry. Any process running as your user can reach the socket
   directory, the same as with Claude in Chrome's native host.
 

@@ -71,7 +71,6 @@ if (!globalThis.__cifAgent) {
       catch (e) { return { error: `JavaScript execution error: ${errorText(e)}` }; }
     },
 
-    // Console buffer of the MAIN-world hooks (content/page-hooks.js); null when not installed yet.
     // Console buffer of the page hooks (content/page-hooks.js); null until capture is switched on.
     console(clear) {
       const h = globalThis.__cifHooks;

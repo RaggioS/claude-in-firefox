@@ -9,7 +9,7 @@ import { readUploads } from './files.js';
 import { listShortcuts } from './shortcuts.js';
 import { replCode } from './rewrite.js';
 import { lineDecoder } from './framing.js';
-import { CIF_DIR, listProfiles } from './paths.js';
+import { CIF_DIR } from './paths.js';
 import { ensureNativeManifest, firefoxRunning, launchFirefox, packagedXpi, newer } from './install.js';
 
 const VERSION = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url))).version;
@@ -43,10 +43,11 @@ function offerExtension(reason) {
 // Firefox closed: open the user's normal Firefox (owner request: tools work without starting it by
 // hand) and wait for the extension to come online. Missing or outdated extension: offer the packaged one.
 async function ensureBrowser() {
-  let live = listProfiles();
+  // Live = a socket that accepts: a crash can leave socket files behind.
+  let live = await liveProfiles();
   if (!live.length && !firefoxRunning()) {
     launchFirefox();
-    for (let i = 0; i < 40 && !(live = listProfiles()).length; i++) await sleep(500);
+    for (let i = 0; i < 40 && !(live = await liveProfiles()).length; i++) await sleep(500);
   }
   if (!live.length) {
     throw new Error(offerExtension('not installed yet')

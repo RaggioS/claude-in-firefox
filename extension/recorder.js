@@ -73,7 +73,7 @@ async function recTick(rec) {
   const v = rec.video;
   if (!rec.recording || v.busy) return;
   if (Date.now() - rec.t0 > REC_MAX_MS) { rec.capped = 'time limit (10 minutes)'; recStop(rec.s); return; }
-  if (paused.has(rec.sid) || (!rec.s.busy && Date.now() - (rec.s.lastEnd ?? 0) > REC_IDLE_MS)) return;
+  if (hold || (!rec.s.busy && Date.now() - (rec.s.lastEnd ?? 0) > REC_IDLE_MS)) return;
   v.busy = true;
   try {
     const f = await grab(rec, rec.tabId, false);

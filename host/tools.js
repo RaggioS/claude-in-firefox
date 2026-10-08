@@ -220,7 +220,7 @@ export const TOOLS = [
   },
   {
     name: 'file_upload',
-    description: 'Upload one or multiple files to a file input element on the page. Do not click on file upload buttons or file inputs — clicking opens a native file picker dialog that you cannot see or interact with. Instead, use read_page or find to locate the file input element, then use this tool with its ref to upload files directly. Only files the user has shared with this session (the session\'s working folder, Claude\'s temporary folders, or folders the user listed in CIF_UPLOAD_DIRS) can be uploaded; other paths, hidden files and credential files will be rejected. The combined size of all files in a single call must stay under 10 MB.',
+    description: 'Upload one or multiple files to a file input element on the page. Do not click on file upload buttons or file inputs — clicking opens a native file picker dialog that you cannot see or interact with. Instead, use read_page or find to locate the file input element, then use this tool with its ref to upload files directly. Only files the user has shared with this session (the session\'s working folder, Claude\'s temporary folder, screenshots saved with save_to_disk, or folders the user listed in CIF_UPLOAD_DIRS) can be uploaded; other paths, hidden files and credential files will be rejected. The combined size of all files in a single call must stay under 10 MB.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -311,4 +311,4 @@ export const INSTRUCTIONS = `Browser automation tools for the user's own, logged
 - Results of clicks, typing and keys report what changed on the page (new controls, dialogs, navigation): often no screenshot is needed afterwards.
 - If a result says a page needs the user (login, CAPTCHA, payment), ask the user to do that step in Firefox; never enter credentials or payment details yourself.
 - Sites on the user's deny-list are blocked; tell the user instead of working around it.
-- If a tool reports that the user pressed Stop, stop and ask the user before doing anything else in the browser.`;
+- If a tool reports that the user pressed Stop or paused Claude in Firefox, stop and ask the user. Only the user can resume it, from the Firefox toolbar.`;

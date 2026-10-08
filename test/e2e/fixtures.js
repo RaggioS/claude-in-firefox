@@ -6,7 +6,14 @@ const page = (title, body, head = '') => `<!doctype html><html><head><meta chars
 
 const ARTICLE = Array.from({ length: 8 }, (_, i) => `<p>Paragraph ${i + 1} of the fixture article. ${'Lorem ipsum dolor sit amet. '.repeat(6)}</p>`).join('');
 
+let probe = '{}'; // last report of the /probe page
 const routes = {
+  // Reports what of Claude the page can see: overlay hosts, and the dialog wrapper (native alert has length 0,
+  // the extension's wrapper 1).
+  '/probe': [{}, page('Probe fixture', `<h1>Probe</h1><script>
+setInterval(() => { new Image().src = '/api/probe?d=' + encodeURIComponent(JSON.stringify({
+  overlays: document.querySelectorAll('[data-cif-ignore]').length, alert: alert.length })); }, 150);
+</script>`)],
   '/plain': [{}, page('Plain fixture', `<script>window.pageVar = 42; console.log('early-plain');</script>
 <main><h1>Fixture heading</h1><article>${ARTICLE}</article></main><div style="height:2500px"></div>`)],
   '/csp': [{ 'Content-Security-Policy': "script-src 'self'; style-src 'self'" }, page('CSP fixture', '<h1 id="t">Strict CSP</h1>')],
@@ -54,6 +61,8 @@ const denied = {
 export function startFixtures(port = 8765) {
   const server = http.createServer((req, res) => {
     let r;
+    if (req.url.startsWith('/api/probe?d=')) { probe = decodeURIComponent(req.url.slice(13)); res.writeHead(204); return res.end(); }
+    if (req.url === '/api/probe-last') { res.writeHead(200, { 'Content-Type': 'application/json' }); return res.end(probe); }
     if (/^http:\/\//.test(req.url)) { // proxied request
       const u = new URL(req.url);
       r = u.hostname === 'www.paypal.com' ? denied[u.pathname + u.search] ?? denied[u.pathname] : null;

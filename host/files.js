@@ -1,5 +1,6 @@
 // file_upload: which local files may go to a web page. Like Chrome, only files shared with the session:
-// its working folder, Claude's temporary folders and folders the user lists in CIF_UPLOAD_DIRS. Hidden
+// its working folder, Claude's temporary folder, the screenshots saved with save_to_disk and folders the
+// user lists in CIF_UPLOAD_DIRS. Hidden
 // paths and credential files are refused even there (a page could ask the model for them).
 import fs from 'node:fs';
 import os from 'node:os';
@@ -7,7 +8,7 @@ import path from 'node:path';
 import { CIF_DIR } from './paths.js';
 
 export const MAX_UPLOAD = 10 * 1024 * 1024;
-const SECRET = /^(\.env(\..*)?|id_(rsa|dsa|ecdsa|ed25519)(\.pub)?|\.netrc|\.npmrc|\.pypirc|\.git-credentials|credentials(\.json)?|kubeconfig|service[-_]?account.*\.json|secrets?\..*|.*\.(pem|key|p8|p12|pfx|jks|keystore|kdbx|gpg|asc|ppk|ovpn|tfstate(\.backup)?|sqlite3?|db))$/i;
+const SECRET = /^(\.env(\..*)?|id_(rsa|dsa|ecdsa|ed25519)(\.pub)?|\.netrc|\.npmrc|\.pypirc|\.git-credentials|credentials(\.json)?|\.?htpasswd|.*\.env|kubeconfig|service[-_]?account.*\.json|secrets?\..*|.*\.(pem|key|p8|p12|pfx|jks|keystore|kdbx|gpg|asc|ppk|ovpn|tfstate(\.backup)?|sqlite3?|db))$/i;
 // Credentials inside files with harmless names: looked for in the first 4 KB.
 const SECRET_CONTENT = /PRIVATE KEY-----|aws_secret_access_key|"private_key"\s*:|"client_secret"\s*:/i;
 const TYPES = {
@@ -37,7 +38,7 @@ export function uploadRoots(cwd = process.cwd()) {
   const temp = [`/tmp/claude-${uid}`, `/private/tmp/claude-${uid}`].map(privateDir);
   const home = real(os.homedir());
   // A root that is, or contains, the home folder (a session started in ~ or /) would share everything.
-  return [...new Set([cwd, ...temp, CIF_DIR, ...extra].filter(Boolean).map(real))]
+  return [...new Set([cwd, ...temp, path.join(CIF_DIR, 'screenshots'), ...extra].filter(Boolean).map(real))]
     .filter((r) => r && !within(r, home));
 }
 

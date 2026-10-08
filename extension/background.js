@@ -25,8 +25,19 @@ let backoff = 500;
 let profile = null;
 let denyList = [];
 const sessions = new Map(); // sid -> { tabs: Set<number>, groupId, windowId, lastActive, frame: Map<tabId, scale>, hadTabs, shots: Map }
-const stopped = new Set(); // sids the user stopped from the page indicator
-const paused = new Set(); // sids the user paused from the toolbar popup
+// The user's hold on Claude: 'paused' (toolbar Pause) or 'stopped' (Stop in a page or the toolbar). It covers
+// every session, also ones that connect later, and only the user lifts it (toolbar Resume). Kept across
+// restarts, so neither a reconnect nor any tool call can get around it.
+let hold = null;
+const HOLD_ERRORS = {
+  paused: 'The user paused Claude in Firefox from the toolbar. Wait until the user resumes it, then try again.',
+  stopped: 'The user pressed Stop in Firefox. Do not continue in the browser unless the user asks you to. To allow it again, the user must press Resume in the Claude in Firefox toolbar button.',
+};
+function setHold(value) {
+  hold = value;
+  browser.storage.local.set({ hold }).catch(() => {});
+  updateBadge();
+}
 const attended = new Set(); // `${tabId}|${url}|${kind}` already signalled to the user
 const cancelled = new Map(); // `${sid}:${id}` -> time; timed-out or cancelled calls must not act any more
 const queues = new Map(); // sid -> tail promise; one tool call at a time per session
@@ -52,7 +63,8 @@ const imageBlock = (data, save) => ({ type: 'image', mimeType: 'image/jpeg', dat
 // ---------- native host link ----------
 
 async function init() {
-  const s = await browser.storage.local.get(['profileId', 'label', 'denyList', 'audit']);
+  const s = await browser.storage.local.get(['profileId', 'label', 'denyList', 'audit', 'hold']);
+  hold = HOLD_ERRORS[s.hold] ? s.hold : null;
   profile = { profileId: s.profileId || crypto.randomUUID(), label: s.label || 'Firefox' };
   denyList = s.denyList ?? CifPolicy.STARTER_DENY_LIST;
   audit.push(...(s.audit ?? []));
@@ -186,8 +198,8 @@ function serial(sid, fn) {
 
 // Called right before every side effect: the session may have ended, been stopped, or this call timed out.
 function ensureLive(ctx) {
-  if (paused.has(ctx.sid)) throw new Error('The user paused Claude in Firefox from the toolbar. Wait until the user resumes it, then try again.');
-  if (sessions.get(ctx.sid) !== ctx.s || stopped.has(ctx.sid) || cancelled.has(ctx.key)) {
+  if (hold === 'paused') throw new Error(HOLD_ERRORS.paused);
+  if (sessions.get(ctx.sid) !== ctx.s || hold || cancelled.has(ctx.key)) {
     throw new Error('Cancelled: the session ended, the user pressed Stop, or the call timed out.');
   }
 }
@@ -212,19 +224,28 @@ function endSession(sid) {
   const s = sessions.get(sid);
   if (!s) return;
   sessions.delete(sid);
-  paused.delete(sid);
   recStop(s);
   s.rec = null;
   const tabIds = [...s.tabs];
-  for (const tabId of tabIds) { removeIndicator(tabId); network.delete(tabId); consoleTabs.delete(tabId); }
+  for (const tabId of tabIds) {
+    removeIndicator(tabId);
+    dropEarlyHooks(tabId);
+    network.delete(tabId);
+    consoleTabs.delete(tabId);
+    // The tabs go back to the user: nothing of Claude stays in their pages.
+    browser.scripting.executeScript({
+      target: { tabId, allFrames: true },
+      func: () => { globalThis.__cifCursor?.remove(); globalThis.__cifHooks?.uninstall(); },
+    }).catch(() => {});
+  }
   if (tabIds.length) browser.tabs.ungroup(tabIds).catch(() => {});
   syncNetwork();
   updateBadge();
 }
 
-function stopSession(sid) {
-  stopped.add(sid);
-  endSession(sid);
+function stopAll() {
+  setHold('stopped');
+  for (const sid of [...sessions.keys()]) endSession(sid);
 }
 
 function sessionOfTab(tabId) {
@@ -234,7 +255,7 @@ function sessionOfTab(tabId) {
 
 function updateBadge() {
   const n = sessions.size;
-  browser.browserAction.setBadgeText({ text: n ? (paused.size ? '⏸' : String(n)) : '' });
+  browser.browserAction.setBadgeText({ text: hold === 'paused' ? '⏸' : hold === 'stopped' ? '■' : n ? String(n) : '' });
   browser.browserAction.setBadgeBackgroundColor({ color: '#d97757' });
   browser.browserAction.setTitle({ title: n ? `Claude in Firefox — ${n} active session${n > 1 ? 's' : ''}` : 'Claude in Firefox — idle' });
 }
@@ -378,8 +399,7 @@ const POPUP_URL = browser.runtime.getURL('popup.html');
 
 browser.runtime.onMessage.addListener((msg, sender) => {
   if (msg?.type === 'stop' && sender.tab) {
-    const [sid] = sessionOfTab(sender.tab.id);
-    if (sid) stopSession(sid);
+    if (sessionOfTab(sender.tab.id)[0]) stopAll();
     return;
   }
   // The toolbar popup: only that extension page (never a tab or a content script) may pause or stop.
@@ -387,17 +407,17 @@ browser.runtime.onMessage.addListener((msg, sender) => {
 });
 
 async function popupCommand(cmd) {
-  if (cmd === 'pause') for (const sid of sessions.keys()) paused.add(sid);
-  else if (cmd === 'resume') paused.clear();
-  else if (cmd === 'stop') { for (const sid of [...sessions.keys()]) stopSession(sid); paused.clear(); }
+  if (cmd === 'pause' && !hold) setHold('paused');
+  else if (cmd === 'resume') setHold(null);
+  else if (cmd === 'stop') stopAll();
   updateBadge();
   const list = [];
   for (const [sid, s] of sessions) {
     const tabs = await liveTabs(s);
-    list.push({ id: sid.slice(0, 8), paused: paused.has(sid), recording: s.rec?.recording ? s.rec.format : null,
+    list.push({ id: sid.slice(0, 8), recording: s.rec?.recording ? s.rec.format : null,
       tabs: tabs.map((t) => ({ title: titleOf(t), host: (() => { try { return new URL(t.url).hostname; } catch { return ''; } })() })) });
   }
-  return { sessions: list, audit: audit.slice(-40).reverse() };
+  return { hold, sessions: list, audit: audit.slice(-40).reverse() };
 }
 
 // Page hooks (content/page-hooks.js, isolated world); idempotent. `console` switches capture on, `answer`
@@ -919,7 +939,7 @@ function cleanHeaders(hs) {
 
 // Secret-looking query parameters (OAuth codes, tokens, signatures) keep their name, not their value.
 // Whole words for short names (sig, key, code...), substrings for unambiguous ones; erring on redaction.
-const SECRET_PARAM = /(^|[-_.])(sig|key|code|pass|pwd|sid|state|otp)([-_.]|$)|token|secret|passw|session|auth|ticket|jwt|nonce|assertion|verifier|credential|signature|apikey|x-amz-|x-goog-/i;
+const SECRET_PARAM = /(^|[-_.])(sig|key|code|pass|pwd|sid|state|otp|hash|mac)([-_.]|$)|hmac|token|secret|passw|session|auth|ticket|jwt|nonce|assertion|verifier|credential|signature|apikey|x-amz-|x-goog-/i;
 // camelCase names are split first, so privateKey and otpCode match like private_key and otp_code.
 const secretParam = (name) => SECRET_PARAM.test(name.replace(/([a-z0-9])([A-Z])/g, '$1_$2'));
 function redactUrl(url) {
@@ -1427,11 +1447,7 @@ async function runOne(ctx, name, input, opts) {
 async function runTool(ctx, name, input, host = {}) {
   const { sid } = ctx;
   if (cancelled.has(ctx.key)) throw new Error('Cancelled: the call timed out while waiting for the previous one.');
-  if (paused.has(sid)) throw new Error('The user paused Claude in Firefox from the toolbar. Wait until the user resumes it, then try again.');
-  if (stopped.has(sid)) {
-    if (name !== 'tabs_context_mcp') throw new Error('The user pressed Stop in Firefox. Do not continue in the browser unless the user asks you to.');
-    stopped.delete(sid);
-  }
+  if (hold) throw new Error(HOLD_ERRORS[hold]);
   ctx.s = session(sid);
   ctx.s.busy = (ctx.s.busy ?? 0) + 1;
   let r;
@@ -1440,7 +1456,7 @@ async function runTool(ctx, name, input, host = {}) {
     ctx.s.busy--;
     ctx.s.lastEnd = Date.now();
     // Files of a call that failed (or of batch items after a failing one) are never taken: drop them.
-    dropStash(sid, [host.files, ...(Array.isArray(host.items) ? host.items.map((i) => i?.files) : [])]);
+    dropStash(sid, [host.files, ...Object.values(host.items ?? {}).map((i) => i?.files)]);
   }
   if (r.content) return r;
   const content = [textBlock(r.text)];
