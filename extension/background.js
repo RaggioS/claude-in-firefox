@@ -24,7 +24,9 @@ let port = null;
 let backoff = 500;
 let profile = null;
 let denyList = [];
-const sessions = new Map(); // sid -> { tabs: Set<number>, groupId, windowId, lastActive, frame: Map<tabId, scale>, hadTabs, shots: Map }
+// sid -> { tabs: Set<number>, groupId, windowId, lastActive, frame: Map<tabId, scale>, hadTabs, shots: Map,
+//          seen: Set<tabId> the user looked at, opened: Map<tabId, time> tabs a session page opened }
+const sessions = new Map();
 // The user's hold on Claude: 'paused' (toolbar Pause) or 'stopped' (Stop in a page or the toolbar). It covers
 // every session, also ones that connect later, and only the user lifts it (toolbar Resume). Kept across
 // restarts, so neither a reconnect nor any tool call can get around it.
@@ -181,6 +183,15 @@ function pairRequest(sid, id) {
 }
 
 browser.notifications.onClicked.addListener((nid) => {
+  // "Page needs you": the user's click brings Claude's background tab to the front.
+  const attention = /^cif-attention-(\d+)$/.exec(nid);
+  if (attention) {
+    const tabId = Number(attention[1]);
+    browser.notifications.clear(nid);
+    browser.tabs.update(tabId, { active: true })
+      .then((t) => browser.windows.update(t.windowId, { focused: true })).catch(() => {});
+    return;
+  }
   const p = pairs.get(nid);
   if (!p) return;
   pairs.delete(nid);
@@ -210,7 +221,7 @@ function ensureLive(ctx) {
 function session(sid) {
   let s = sessions.get(sid);
   if (!s) {
-    s = { tabs: new Set(), groupId: null, windowId: null, lastActive: Date.now(), frame: new Map(), hadTabs: false, shots: new Map() };
+    s = { tabs: new Set(), groupId: null, windowId: null, lastActive: Date.now(), frame: new Map(), hadTabs: false, shots: new Map(), seen: new Set(), opened: new Map() };
     sessions.set(sid, s);
     syncNetwork();
   }
@@ -219,7 +230,9 @@ function session(sid) {
   return s;
 }
 
-function endSession(sid) {
+// Tabs the user never looked at close with the session (Claude's work there is over); the others go back to
+// the user as ordinary tabs. Stop keeps them all, so the user can see where Claude was.
+function endSession(sid, { close = true } = {}) {
   stash.delete(sid);
   for (const [nid, p] of pairs) if (p.sid === sid) { pairs.delete(nid); browser.notifications.clear(nid); }
   const s = sessions.get(sid);
@@ -228,25 +241,30 @@ function endSession(sid) {
   recStop(s);
   s.rec = null;
   const tabIds = [...s.tabs];
+  const closing = close ? tabIds.filter((id) => !s.seen.has(id)) : [];
+  const kept = tabIds.filter((id) => !closing.includes(id));
   for (const tabId of tabIds) {
     removeIndicator(tabId);
     dropEarlyHooks(tabId);
     network.delete(tabId);
     consoleTabs.delete(tabId);
-    // The tabs go back to the user: nothing of Claude stays in their pages.
+  }
+  // The kept tabs go back to the user: nothing of Claude stays in their pages.
+  for (const tabId of kept) {
     browser.scripting.executeScript({
       target: { tabId, allFrames: true },
       func: () => { globalThis.__cifCursor?.remove(); globalThis.__cifHooks?.uninstall(); },
     }).catch(() => {});
   }
-  if (tabIds.length) browser.tabs.ungroup(tabIds).catch(() => {});
+  if (closing.length) browser.tabs.remove(closing).catch(() => {});
+  if (kept.length) browser.tabs.ungroup(kept).catch(() => {});
   syncNetwork();
   updateBadge();
 }
 
 function stopAll() {
   setHold('stopped');
-  for (const sid of [...sessions.keys()]) endSession(sid);
+  for (const sid of [...sessions.keys()]) endSession(sid, { close: false });
 }
 
 function sessionOfTab(tabId) {
@@ -280,12 +298,46 @@ browser.tabs.onRemoved.addListener((tabId) => {
   dropEarlyHooks(tabId);
 });
 
+// Claude works in background tabs of the user's window. A tab that a session page opens in the foreground
+// (target=_blank, window.open) must not take the user's view: the user's tab comes back at once.
+const lastSwitch = new Map(); // windowId -> { tabId, previousTabId } of the latest tab switch
+
+function keepUserTab(s, tabId, previousTabId) {
+  if (previousTabId != null && !sessionOfTab(previousTabId)[1]) browser.tabs.update(previousTabId, { active: true }).catch(() => {});
+  else s.seen.add(tabId); // the user was on a Claude tab already
+}
+
 // Tabs opened from a session tab (target=_blank, window.open) belong to that session too.
 browser.tabs.onCreated.addListener((tab) => {
   const [, s] = sessionOfTab(tab.openerTabId);
   if (!s) return;
   s.tabs.add(tab.id);
+  s.opened.set(tab.id, Date.now());
+  // Firefox selects such a tab right before or right after reporting it: look again once that is done.
+  setTimeout(async () => {
+    const t = await browser.tabs.get(tab.id).catch(() => null);
+    const sw = lastSwitch.get(t?.windowId);
+    if (t?.active && sw?.tabId === t.id && s.opened.delete(t.id)) keepUserTab(s, t.id, sw.previousTabId);
+  }, 150);
   if (s.groupId != null) browser.tabs.group({ groupId: s.groupId, tabIds: [tab.id] }).catch(() => {});
+});
+
+// Any later activation of a session tab is the user's own click: the user has seen it.
+browser.tabs.onActivated.addListener(({ tabId, previousTabId, windowId }) => {
+  lastSwitch.set(windowId, { tabId, previousTabId });
+  const [, s] = sessionOfTab(tabId);
+  if (!s) return;
+  const opened = s.opened.get(tabId);
+  s.opened.delete(tabId);
+  if (Date.now() - opened < 1000) keepUserTab(s, tabId, previousTabId);
+  else s.seen.add(tabId);
+});
+
+// A window of its own (no normal window was open, or resize_window): the user looks at it by focusing it.
+browser.windows.onFocusChanged.addListener(async (windowId) => {
+  if (windowId === browser.windows.WINDOW_ID_NONE) return;
+  const [tab] = await browser.tabs.query({ windowId, active: true }).catch(() => []);
+  if (tab) sessionOfTab(tab.id)[1]?.seen.add(tab.id);
 });
 
 const isWeb = (url) => /^(https?|data):/i.test(url ?? '');
@@ -455,20 +507,28 @@ async function addToGroup(s, tabId) {
   s.groupId = s.groupId == null ? await newGroup() : await browser.tabs.group({ groupId: s.groupId, tabIds: [tabId] }).catch(newGroup);
 }
 
-// A dedicated, unfocused window keeps the user's own tabs and focus untouched.
+// The window the user works in: the last focused normal, non-private one.
+async function userWindow() {
+  const ok = (w) => w && w.type === 'normal' && !w.incognito;
+  const last = await browser.windows.getLastFocused({ windowTypes: ['normal'] }).catch(() => null);
+  if (ok(last)) return last;
+  return (await browser.windows.getAll({ windowTypes: ['normal'] })).find(ok) ?? null;
+}
+
+// A background tab in the user's own window: no new window, and the user stays on their tab.
+// Only when no normal window is open does Claude get an unfocused window of its own.
 async function createTab(ctx) {
   const { s } = ctx;
-  const win = s.windowId != null && await browser.windows.get(s.windowId).catch(() => null);
+  const win = (s.windowId != null && await browser.windows.get(s.windowId).catch(() => null)) || await userWindow();
   let tab;
   ensureLive(ctx);
   if (win) {
-    tab = await browser.tabs.create({ windowId: s.windowId, url: 'about:blank', active: true });
+    tab = await browser.tabs.create({ windowId: win.id, url: 'about:blank', active: false });
   } else {
     const w = await browser.windows.create({ url: 'about:blank', focused: false });
-    s.windowId = w.id;
-    s.groupId = null;
     tab = w.tabs[0];
   }
+  if (s.windowId !== tab.windowId) { s.windowId = tab.windowId; s.groupId = null; }
   await addToGroup(s, tab.id);
   return tab;
 }
@@ -674,7 +734,9 @@ function overlays(tabId, hidden) {
     func: (hidden) => {
       globalThis.__cifIndicator?.setHidden?.(hidden);
       globalThis.__cifCursor?.setHidden(hidden);
-      // Two frames so the change is painted before the capture; capped for throttled windows.
+      // Two frames so the change is painted before the capture; capped for throttled windows. A background
+      // tab paints nothing on its own (captureTab renders it), and its frames and timers wait a second or more.
+      if (document.hidden) return;
       return Promise.race([new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))), new Promise((r) => setTimeout(r, 120))]);
     },
     args: [hidden],
@@ -850,7 +912,11 @@ async function settle(ctx, tabId, frameId, t0) {
     await sleep(100);
     t = await browser.tabs.get(tabId).catch(() => null);
   }
-  try { return await agent(ctx, tabId, 'after', [200, Math.max(300, SETTLE_MS - (Date.now() - t0))], { frameId, files: INPUT }); }
+  try {
+    const cap = Math.max(300, SETTLE_MS - (Date.now() - t0));
+    for (const start = Date.now(); Date.now() - start < cap && await agent(ctx, tabId, 'busy', [200], { frameId, files: INPUT });) await sleep(40);
+    return await agent(ctx, tabId, 'after', [], { frameId, files: INPUT });
+  }
   catch (e) { if (/^(Cancelled|Blocked)/.test(e.message)) throw e; return null; }
 }
 
@@ -868,9 +934,9 @@ async function attend(tab, kind) {
   try { host = new URL(tab.url).hostname; } catch {}
   browser.notifications.create(`cif-attention-${tab.id}`, {
     type: 'basic', iconUrl: 'icons/icon.svg', title: 'Claude for Firefox',
-    message: `${host} shows a ${kind}. If it needs you (credentials, CAPTCHA, payment), take over in the Claude window.`,
+    message: `${host} shows a ${kind}. If it needs you (credentials, CAPTCHA, payment), click here to open the tab and take over.`,
   }).catch(() => {});
-  return `\n\nNote: this page shows a ${kind}. If it needs the user's own credentials, a CAPTCHA or a payment, ask the user to complete this step in Firefox (the Claude window is highlighted for them), then continue.`;
+  return `\n\nNote: this page shows a ${kind}. If it needs the user's own credentials, a CAPTCHA or a payment, ask the user to complete this step in Firefox (the tab is in the orange Claude tab group, and the notification opens it), then continue.`;
 }
 
 function reportText(r, before, after) {
@@ -1284,9 +1350,18 @@ const TOOLS = {
     const w = Math.round(Number(width)), h = Math.round(Number(height));
     if (!(w >= 200 && h >= 200 && w <= 10000 && h <= 10000)) throw new Error('width and height must be between 200 and 10000 pixels.');
     ensureLive(ctx);
+    // The user's own window keeps its size: the tab first moves to an unfocused window of its own.
+    let moved = '';
+    if ((await browser.tabs.query({ windowId: tab.windowId })).some((t) => !ctx.s.tabs.has(t.id))) {
+      const win = await browser.windows.create({ tabId: tab.id, focused: false });
+      tab.windowId = ctx.s.windowId = win.id;
+      ctx.s.groupId = null;
+      await addToGroup(ctx.s, tab.id);
+      moved = ". The tab was moved to a window of its own, so the user's window keeps its size";
+    }
     await browser.windows.update(tab.windowId, { width: w, height: h, state: 'normal' });
     ctx.s.frame.delete(tab.id);
-    return { text: `Successfully resized window containing tab ${tab.id} to ${w}x${h} pixels`, context: 'none', nudge: true };
+    return { text: `Successfully resized window containing tab ${tab.id} to ${w}x${h} pixels${moved}`, context: 'none', nudge: true };
   },
 
   gif_creator: (ctx, input) => gifCreator(ctx, input),
@@ -1375,15 +1450,15 @@ const TOOLS = {
         if (name === 'browser_batch') throw new Error('browser_batch cannot be nested.');
         const r = await runOne(ctx, name, input, { batched: true, host: { shortcuts: host.shortcuts, files: host.items?.[i]?.files } });
         if (ctx.tabId != null) last = ctx.tabId;
-        content.push(textBlock(`[${label}] ${r.text}`));
+        pushText(content, `[${label}] ${r.text}`);
         for (const data of r.images ?? []) {
           imageBytes += data.length;
           content.push(imageBytes <= IMAGE_BUDGET ? imageBlock(data, input.save_to_disk)
             : textBlock('[Image left out: this batch already returns too many images. Take this screenshot in a separate call.]'));
         }
-        content.push(...(r.extra ?? []).map(textBlock));
+        for (const t of r.extra ?? []) pushText(content, t);
       } catch (e) {
-        content.push(textBlock(`[${label}] Error: ${e.message}`));
+        pushText(content, `[${label}] Error: ${e.message}`);
         failed = true;
         break;
       }
@@ -1392,6 +1467,13 @@ const TOOLS = {
     return { content, isError: failed };
   },
 };
+
+// Clients show adjacent text blocks run together: a batch item's text joins the text before it on a new line.
+function pushText(content, text) {
+  const prev = content.at(-1);
+  if (prev?.type === 'text') prev.text += `\n${text}`;
+  else content.push(textBlock(text));
+}
 
 // Filters tree lines by regex, keeping the ancestors of each match (by leading-space depth).
 function grepTree(lines, re) {

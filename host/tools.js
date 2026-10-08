@@ -12,7 +12,7 @@ export const TOOLS = [
     inputSchema: {
       type: 'object',
       properties: {
-        createIfEmpty: { type: 'boolean', description: 'Creates a new MCP tab group if none exists, creates a new Window with a new tab group containing an empty tab (which can be used for this conversation). If a MCP tab group already exists, this parameter has no effect.' },
+        createIfEmpty: { type: 'boolean', description: 'Creates a new MCP tab group if none exists, creates a new tab group containing an empty background tab in the user\'s current Firefox window (which can be used for this conversation). If a MCP tab group already exists, this parameter has no effect.' },
       },
       required: [],
     },

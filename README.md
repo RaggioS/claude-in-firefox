@@ -34,16 +34,19 @@ Claude Code ──stdio──▶ MCP server (one per session)
                     Firefox extension ──▶ your tabs
 ```
 
-- Claude works in its own unfocused window and an orange **Claude** tab group. Your own tabs are never
-  touched. Each Claude Code session has its own group.
+- Claude works in background tabs of your current Firefox window, in an orange **Claude** tab group. No
+  new window opens and you stay on your own tab. Your own tabs are never touched. Each Claude Code session
+  has its own group. Claude opens a window of its own only when no Firefox window is open, or for
+  `resize_window`, so that your window keeps its size.
 - An orange frame with a **Stop** button marks the tabs Claude works in. An orange cursor shows each click
   and each piece of typing. The toolbar button shows the active sessions and a timeline of recent actions,
   and has **Pause** and **Stop** buttons.
 - Pause and Stop hold every session, including ones that start later, and Firefox restarts too. Stop also
   ends the sessions. Only **Resume** in the toolbar button lets Claude use Firefox again.
-- A session ends when Claude Code exits, after 15 minutes without activity, or when you press Stop. Its tabs
-  are then ungrouped and returned to you, with Claude's frame, cursor and page hooks removed. Nothing runs in
-  your tabs outside a session.
+- A session ends when Claude Code exits, after 15 minutes without activity, or when you press Stop. Tabs
+  you never opened are then closed. Tabs you looked at are ungrouped and returned to you, with Claude's
+  frame, cursor and page hooks removed. After Stop, all tabs stay open. Nothing runs in your tabs outside a
+  session.
 
 ## Privacy and safety
 
@@ -51,7 +54,7 @@ Claude Code ──stdio──▶ MCP server (one per session)
   Italian banks. You can edit it in the extension options. Claude cannot open, read, capture or record these
   sites, including when they are embedded in another page.
 - Pages that need you are flagged: login forms, CAPTCHAs and payment forms. Claude is told to ask you, the
-  Claude window flashes and a notification is shown. These pages are never recorded.
+  window flashes and a notification is shown: click it to open Claude's tab. These pages are never recorded.
 - The audit log keeps the tool, the action and Claude's own summary. It never stores typed text.
 - In network logs, header values outside a short allow-list are redacted, as are secret-looking query
   values.

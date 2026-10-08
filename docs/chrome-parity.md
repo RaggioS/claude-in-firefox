@@ -55,9 +55,9 @@ Tab context block, appended as its own text block after the main result:
 | read_console_messages, none | `No console messages found for this tab.\n\nNote: Console tracking starts when this tool is first called. If the page loaded before calling this tool, you may need to refresh the page to capture console messages from page load.` |
 | read_network_requests | `Found 5 network requests (filtered by URL pattern: "x"):\n\n1. url: U\n   method: GET\n   statusCode: 200\n\n2. ...` |
 | read_network_requests, none | `No requests matching "x" found for this tab.\n\nNote: Network tracking starts when this tool is first called. If the page loaded before calling this tool, you may need to refresh the page or perform actions that trigger network requests.` |
-| resize_window | `Successfully resized window containing tab N to WxH pixels` (no tab context) |
+| resize_window | `Successfully resized window containing tab N to WxH pixels` (no tab context); when the tab shared the user's window it first moves to a window of its own and `. The tab was moved to a window of its own, so the user's window keeps its size` is appended |
 | file_upload | `Uploaded 1 file(s) to file input: name.pdf (0 KB total)` |
-| browser_batch | each item `[tool] text` or `[computer:action] text`, images interleaved, one tab context at the end |
+| browser_batch | each item `[tool] text` or `[computer:action] text`, images interleaved, one tab context at the end; consecutive item texts share one block, one item per line (clients show adjacent blocks run together) |
 
 ## Errors
 
@@ -73,13 +73,14 @@ Chrome's own text always comes first; additions are appended so a model used to 
 | Where | Addition |
 |---|---|
 | click, hover, type, key, drag, form_input | after settling (page fetch/XHR, webRequest, navigation, quiet DOM; capped at 3 s): `\n\nThe page navigated to URL`, `\n\nThe page opened a confirm dialog: "msg". It was dismissed (Cancel). To accept it, repeat the action with dialog: "accept" (plus dialog_text for a prompt).`, `\n\nNew on the page:\n<read_page lines, max 15>\n(+N more: use read_page)` |
-| any action or navigate | `\n\nNote: this page shows a login form / CAPTCHA / payment form. If it needs the user's own credentials, a CAPTCHA or a payment, ask the user to complete this step in Firefox (the Claude window is highlighted for them), then continue.` (once per tab, page and kind; the window flashes and a notification is shown) |
+| any action or navigate | `\n\nNote: this page shows a login form / CAPTCHA / payment form. If it needs the user's own credentials, a CAPTCHA or a payment, ask the user to complete this step in Firefox (the tab is in the orange Claude tab group, and the notification opens it), then continue.` (once per tab, page and kind; the window flashes and a notification is shown, a click on it opens the tab) |
 | click on a native select or file input, scroll at an edge | short note appended to Chrome's text, e.g. `(already at the edge: nothing moved)` |
 | computer `dialog`, `dialog_text` | how a dialog opened by this action is answered (default dismiss) |
 | computer `copy_to_clipboard` | ` Copied to the clipboard as PNG.` appended |
 | read_page `grep`, `ignore_selectors`; read_network_requests `include_headers` | headers are allow-listed, other values `[redacted]`, URL headers without query/fragment |
 | read_network_requests "none" note | `Network tracking starts when Claude starts working in the tab.` (deliberate: Firefox logs from session start) |
 | gif_creator `format: "webm"` | real-time video of the tab with the visible cursor |
+| tabs_context_mcp `createIfEmpty`, tabs_create_mcp | deliberate difference: the tab opens in the background of the user's current window, not in a new window; tabs the user never opened close when the session ends |
 | list_downloads | `Found N downloads:\n\n1. <path>\n   state: complete\n   size: N bytes\n   from: <url without query>` |
 
 gif_creator result texts (Chrome's exact wording not found in transcripts, ours):

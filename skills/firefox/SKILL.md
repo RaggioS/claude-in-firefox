@@ -21,8 +21,9 @@ the same as Claude in Chrome (`mcp__claude-in-chrome__*`), so everything you kno
 1. Load the tools you need in one ToolSearch call, for example
    `select:mcp__plugin_firefox-browser_firefox__tabs_context_mcp,mcp__plugin_firefox-browser_firefox__navigate,mcp__plugin_firefox-browser_firefox__computer,mcp__plugin_firefox-browser_firefox__read_page,mcp__plugin_firefox-browser_firefox__find,mcp__plugin_firefox-browser_firefox__tabs_close_mcp`
    (add form_input, read_console_messages, read_network_requests, gif_creator, file_upload as needed).
-2. `tabs_context_mcp` with `createIfEmpty: true` (or `navigate` without tabId): Claude works in its own
-   Firefox window and orange "Claude" tab group; the user's tabs are never touched.
+2. `tabs_context_mcp` with `createIfEmpty: true` (or `navigate` without tabId): Claude works in a
+   background tab of the user's Firefox window, in the orange "Claude" tab group; the user stays on their own
+   tab and their tabs are never touched.
 3. Prefer `browser_batch` for any two or more predictable steps.
 4. Close every tab you opened with `tabs_close_mcp` before finishing, unless the user wants to see it.
    Closing means closing the tab, never the browser.

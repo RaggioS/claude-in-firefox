@@ -7,6 +7,7 @@ const page = (title, body, head = '') => `<!doctype html><html><head><meta chars
 const ARTICLE = Array.from({ length: 8 }, (_, i) => `<p>Paragraph ${i + 1} of the fixture article. ${'Lorem ipsum dolor sit amet. '.repeat(6)}</p>`).join('');
 
 let probe = '{}'; // last report of the /probe page
+let byes = 0; // /bye pages that went away (tab closed)
 const routes = {
   // Reports what of Claude the page can see: overlay hosts, and the dialog wrapper (native alert has length 0,
   // the extension's wrapper 1).
@@ -26,6 +27,9 @@ setInterval(() => { new Image().src = '/api/probe?d=' + encodeURIComponent(JSON.
 <button type="submit">Create account</button></form>
 <button id="log" onclick="console.error('fixture-error ' + 7); fetch('/api/ping?x=1')">Log and fetch</button>
 <p id="out"></p><iframe id="child" title="Child frame" src="http://localhost:8765/child" width="400" height="150"></iframe></main>`)],
+  // Tells the fixture server when its tab goes away.
+  '/bye': [{}, page('Bye fixture', `<h1>Bye</h1><script>addEventListener('pagehide', () => navigator.sendBeacon('/api/bye'));</script>`)],
+  '/opener': [{}, page('Opener fixture', '<a id="pop" href="/plain" target="_blank" style="display:block;padding:40px">Open in a new tab</a>')],
   '/child': [{}, page('Child', '<button id="inner" onclick="this.textContent=\'inner clicked\'">Inner button</button>')],
   '/api/ping?x=1': [{ 'Content-Type': 'application/json' }, '{"ok":true}'],
   '/api/ping': [{ 'Content-Type': 'application/json', 'Set-Cookie': 'sid=secret-cookie' }, '{"ok":true}'],
@@ -62,6 +66,8 @@ export function startFixtures(port = 8765) {
   const server = http.createServer((req, res) => {
     let r;
     if (req.url.startsWith('/api/probe?d=')) { probe = decodeURIComponent(req.url.slice(13)); res.writeHead(204); return res.end(); }
+    if (req.url === '/api/bye') { byes++; res.writeHead(204); return res.end(); }
+    if (req.url === '/api/byes') { res.writeHead(200, { 'Content-Type': 'application/json' }); return res.end(String(byes)); }
     if (req.url === '/api/probe-last') { res.writeHead(200, { 'Content-Type': 'application/json' }); return res.end(probe); }
     if (/^http:\/\//.test(req.url)) { // proxied request
       const u = new URL(req.url);

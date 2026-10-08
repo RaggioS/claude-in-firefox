@@ -62,7 +62,9 @@ if (!globalThis.__cifCursor && document.documentElement) {
       label.classList.add('on');
       clearTimeout(labelTimer);
       labelTimer = setTimeout(() => label.classList.remove('on'), 1600);
-      return new Promise((resolve) => setTimeout(() => {
+      // In a background tab nobody watches the glide, and page timers wait a second or more.
+      const glide = document.hidden ? (fn) => fn() : (fn) => setTimeout(fn, 160);
+      return new Promise((resolve) => glide(() => {
         if (kind === 'click') {
           const r = document.createElement('div');
           r.className = 'ripple';
@@ -83,7 +85,7 @@ if (!globalThis.__cifCursor && document.documentElement) {
           place(x2, y2);
         }
         resolve(true);
-      }, 160));
+      }));
     },
     // Inside the closed shadow root, so the page cannot tell when the model takes a screenshot.
     setHidden(h) { root.adoptedStyleSheets = h ? [sheet, hideSheet] : [sheet]; },

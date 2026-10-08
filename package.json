@@ -1,6 +1,6 @@
 {
   "name": "claude-in-firefox",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "private": true,
   "description": "Claude in Chrome, for Firefox: extension + native host + MCP server for Claude Code",
   "type": "module",
