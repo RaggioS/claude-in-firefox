@@ -67,7 +67,8 @@ test('uploads: a link to a network share is refused before anything is resolved'
   const P = IS_WIN ? path.win32 : path.posix;
   const share = IS_WIN ? '\\\\nonexistent-host\\share\\a' : '//nonexistent-host/share/a';
   const dir = fs.mkdtempSync(path.join(tmp, 'links-'));
-  try { fs.symlinkSync(share, path.join(dir, 'net'), 'file'); // explicit type: node would stat the share to guess it } catch (e) { if (e.code === 'EPERM') return t.skip('no symlink rights'); throw e; }
+  // Explicit link types: without one node stats the target to guess it, which contacts the share on Windows.
+  try { fs.symlinkSync(share, path.join(dir, 'net'), 'file'); } catch (e) { if (e.code === 'EPERM') return t.skip('no symlink rights'); throw e; }
   fs.symlinkSync(path.join(dir, 'net'), path.join(dir, 'twice'), 'file'); // a link to a link
   fs.mkdirSync(path.join(dir, 'ok'));
   fs.writeFileSync(path.join(dir, 'ok', 'f.txt'), 'x');
