@@ -688,24 +688,46 @@ function requireWeb(url) {
 
 // Frames that must not be read, captured or driven: on a denied site, or inside such a frame (an
 // about:blank/srcdoc/data: child of a denied frame shows that site's content). frameId -> reason.
+// Subframe navigations that have not committed yet: getAllFrames still lists the previous document, so a frame
+// that is loading a denied site already counts as showing it.
+const loadingFrames = new Map(); // tabId -> Map(frameId -> { url, parentFrameId })
+browser.webNavigation.onBeforeNavigate.addListener(({ tabId, frameId, parentFrameId, url }) => {
+  if (frameId <= 0 || !sessionOfTab(tabId)[1]) return;
+  if (!loadingFrames.has(tabId)) loadingFrames.set(tabId, new Map());
+  loadingFrames.get(tabId).set(frameId, { url, parentFrameId, t: Date.now() });
+});
+const frameSettled = ({ tabId, frameId }) => {
+  if (frameId === 0) loadingFrames.delete(tabId); // a new top document drops the old one's frames
+  else loadingFrames.get(tabId)?.delete(frameId);
+};
+browser.webNavigation.onCommitted.addListener(frameSettled);
+browser.webNavigation.onErrorOccurred.addListener(frameSettled);
+browser.tabs.onRemoved.addListener((tabId) => loadingFrames.delete(tabId));
+
+const frameReason = (url) => (/^(about:(blank|srcdoc)|data:)/i.test(url) ? null
+  : (deniedHost(url) ?? (/^(https?|data):/i.test(url) ? null : CifPolicy.check(url, denyList))));
+
 async function blockedFrames(tabId) {
   const frames = (await browser.webNavigation.getAllFrames({ tabId })) ?? [];
+  // A frame removed while loading never reports back: after a minute its entry no longer blocks.
+  const loading = new Map([...(loadingFrames.get(tabId) ?? [])].filter(([, l]) => Date.now() - l.t < 60000));
   const byId = new Map(frames.map((f) => [f.frameId, f]));
+  for (const [frameId, l] of loading) if (!byId.has(frameId)) byId.set(frameId, { frameId, ...l });
   const memo = new Map();
   const why = (id, hops = 0) => {
     if (memo.has(id)) return memo.get(id);
     const f = byId.get(id);
     let r = null;
     if (f && id !== 0) {
-      r = /^(about:(blank|srcdoc)|data:)/i.test(f.url) ? null : (deniedHost(f.url) ?? (/^(https?|data):/i.test(f.url) ? null : CifPolicy.check(f.url, denyList)));
+      r = frameReason(f.url) ?? (loading.has(id) ? frameReason(loading.get(id).url) : null);
       if (!r && hops < 20) r = why(f.parentFrameId, hops + 1);
     }
     memo.set(id, r);
     return r;
   };
   const out = new Map();
-  for (const f of frames) { const r = why(f.frameId); if (r) out.set(f.frameId, r); }
-  return { out, parent: new Map(frames.map((f) => [f.frameId, f.parentFrameId])) };
+  for (const id of byId.keys()) { const r = why(id); if (r) out.set(id, r); }
+  return { out, parent: new Map([...byId.values()].map((f) => [f.frameId, f.parentFrameId])) };
 }
 
 // Runs an op of content/agent.js (plus the given modules) in one frame. The agent re-checks the deny-list
