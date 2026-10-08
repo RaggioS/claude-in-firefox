@@ -463,7 +463,8 @@ function onTopHeaders(d) {
   if (d.tabId < 0 || !sessionOfTab(d.tabId)[1]) return {};
   const h = d.responseHeaders?.find((x) => x.name.toLowerCase() === 'content-type');
   if (!h || !JSON_TYPE.test(h.value ?? '')) return {};
-  h.value = h.value.replace(/^[^;]*/, 'text/plain');
+  // JSON is UTF-8 by definition (RFC 8259); as bare text/plain Firefox would decode it with its legacy fallback.
+  h.value = h.value.replace(/^[^;]*/, 'text/plain') + (/;\s*charset\s*=/i.test(h.value) ? '' : '; charset=utf-8');
   return { responseHeaders: d.responseHeaders };
 }
 
@@ -932,7 +933,16 @@ async function dropFiles(ctx, tab, p, files) {
     target: { tabId: tab.id, frameIds: [p.frameId] }, world: 'MAIN', args: [p.x, p.y, files, href],
     func: (x, y, files, href) => {
       if (location.href !== href) return 'The page changed before the drop.';
-      const el = document.elementsFromPoint(x, y).find((e) => !e.closest('[data-cif-ignore]'));
+      // Our overlays are not a drop target: like a real hit test, skip what has pointer-events: none (they carry
+      // it !important). The page world cannot see the extension's own references, and a page-set attribute
+      // would let it hide elements from the drop. Open shadow roots are entered like input.js does.
+      const hit = (root) => root.elementsFromPoint(x, y).find((e) => getComputedStyle(e).pointerEvents !== 'none') ?? null;
+      let el = hit(document);
+      while (el?.shadowRoot) {
+        const inner = hit(el.shadowRoot);
+        if (!inner || inner === el) break;
+        el = inner;
+      }
       if (!el) return `No element at (${Math.round(x)}, ${Math.round(y)}).`;
       const dt = new DataTransfer();
       for (const f of files) dt.items.add(new File([Uint8Array.from(atob(f.b64), (c) => c.charCodeAt(0))], f.name, { type: f.type }));
@@ -1218,7 +1228,7 @@ const TOOLS = {
     const history = url === 'back' || url === 'forward';
     const target = history ? null : normalizeUrl(url);
     let extra;
-    if (target?.startsWith('data:')) throw new Error('Firefox does not let extensions open data: URLs in a tab. Navigate to an http(s) page and build the content with javascript_tool instead.');
+    if (/^data:/i.test(target ?? '')) throw new Error('Firefox does not let extensions open data: URLs in a tab. Navigate to an http(s) page and build the content with javascript_tool instead.');
     if (target) { ctx.url = target; requireAllowed(target); }
     if (tabId == null) {
       if (history) throw new Error('tabId is required for url "back"/"forward".');

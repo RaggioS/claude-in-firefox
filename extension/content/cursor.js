@@ -4,6 +4,7 @@
 // Hidden while the model's own screenshots are taken; kept in recordings so they show every step.
 if (!globalThis.__cifCursor && document.documentElement) {
   const host = document.createElement('div');
+  (globalThis.__cifOwn ??= new WeakSet()).add(host); // input.js skips these by reference, not by the attribute a page can set
   const root = host.attachShadow({ mode: 'closed' });
   const sheet = new CSSStyleSheet();
   sheet.replaceSync(`

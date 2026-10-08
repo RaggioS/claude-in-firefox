@@ -18,8 +18,10 @@ if (!globalThis.__cifInput) {
     return m;
   }
 
-  // Firefox hit-tests our top-layer indicator and cursor despite pointer-events: none, so skip them.
-  const hit = (root, x, y) => root.elementsFromPoint(x, y).find((e) => !e.closest('[data-cif-ignore]')) ?? null;
+  // Firefox hit-tests our top-layer indicator and cursor despite pointer-events: none, so skip them. They
+  // are recognised by reference (indicator.js and cursor.js register their hosts), not by an attribute the page could set.
+  const own = (globalThis.__cifOwn ??= new WeakSet());
+  const hit = (root, x, y) => root.elementsFromPoint(x, y).find((e) => !own.has(e)) ?? null;
 
   // Element at a point, descending into open shadow roots.
   function at(x, y) {

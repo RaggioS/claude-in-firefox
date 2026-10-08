@@ -128,6 +128,8 @@ try {
   await step('JSON documents are readable (raw text, not the JSON viewer)', async () => {
     await mcp.call('navigate', { url: `${B}/data.json`, tabId });
     assert.match(textOf(await mcp.call('get_page_text', { tabId })), /\{"items":\[1,2\]\}/);
+    await mcp.call('navigate', { url: `${B}/data-utf8.json`, tabId });
+    assert.match(textOf(await mcp.call('get_page_text', { tabId })), /\{"city":"città","note":"naïve café"\}/, 'JSON without a charset is read as UTF-8');
     await mcp.call('navigate', { url: `${B}/redirect`, tabId });
   });
 
