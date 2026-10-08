@@ -521,19 +521,26 @@ try {
 
   mcp.proc.kill();
 } finally {
-  // On Windows kill() ends web-ext only: take Firefox (its child) down with it.
-  if (win) try { execFileSync('taskkill', ['/PID', String(webExt.pid), '/T', '/F'], { stdio: 'ignore' }); } catch {}
-  else webExt.kill('SIGINT');
-  fixtures.close();
-  await sleep(1000);
-  fs.rmSync(downloadDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 500 });
-  fs.rmSync(cifDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 500 });
   if (win) {
-    restoreRegistration(hadRegistration ? regBackup : null);
-    fs.rmSync(regBackup, { force: true });
+    // Firefox's launcher hands off to a process outside web-ext's tree: stop exactly the Firefox processes that
+    // use this run's profile (it lives under cifDir, whose random name may appear in 8.3 or long form), never the
+    // user's own Firefox.
+    try { execFileSync('taskkill', ['/PID', String(webExt.pid), '/T', '/F'], { stdio: 'ignore' }); } catch {}
+    const ps = `Get-CimInstance Win32_Process -Filter "Name='firefox.exe'" | Where-Object { $_.CommandLine -like '*${path.basename(cifDir)}*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }`;
+    try { execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps], { stdio: 'ignore' }); } catch {}
+  } else webExt.kill('SIGINT');
+  // The user's registration next: the steps above never throw, so this always runs.
+  if (win) {
+    try { restoreRegistration(hadRegistration ? regBackup : null); } finally { fs.rmSync(regBackup, { force: true }); }
   }
   if (userManifest == null) fs.rmSync(manifestFile, { force: true });
   else fs.writeFileSync(manifestFile, userManifest);
+  fixtures.close();
+  await sleep(1000);
+  for (const dir of [downloadDir, cifDir]) {
+    try { fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 500 }); }
+    catch (e) { console.error(`Could not remove ${dir}: ${e.code}`); }
+  }
 }
 
 for (const r of results) console.log(r.join('  '));
