@@ -29,15 +29,20 @@ export class BrowserClient {
       socket.once('error', (e) => reject(new Error(`Cannot reach Firefox (${e.code}). Is Firefox running with the extension enabled?`)));
     });
     socket.setEncoding('utf8');
-    // An oversized reply cannot be matched to its call: fail every pending call now, not after the timeout.
-    socket.on('data', lineDecoder((msg) => this.onMessage(msg), { onOversize: () => socket.destroy(new Error('reply too large')) }));
+    // An oversized reply cannot be matched to its call: fail the pending calls now, not after the timeout,
+    // but keep the connection (and with it the session and its tabs). The extension caps results below this.
+    socket.on('data', lineDecoder((msg) => this.onMessage(msg), { maxLine: 64 * 1024 * 1024, onOversize: () => this.failPending('The reply from Firefox was too large. Ask for less at once.') }));
     socket.on('error', () => {});
     socket.on('close', () => {
       this.socket = null;
-      for (const p of this.pending.values()) { clearTimeout(p.timer); p.reject(new Error('Firefox disconnected (browser closed or extension reloaded, or the reply was too large).')); }
-      this.pending.clear();
+      this.failPending('Firefox disconnected (browser closed or extension reloaded).');
     });
     this.socket = socket;
+  }
+
+  failPending(message) {
+    for (const p of this.pending.values()) { clearTimeout(p.timer); p.reject(new Error(message)); }
+    this.pending.clear();
   }
 
   onMessage(msg) {

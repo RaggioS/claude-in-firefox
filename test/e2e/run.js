@@ -45,7 +45,10 @@ async function step(name, fn) {
 
 const fixtures = await startFixtures();
 ensureNativeManifest();
-const webExt = spawn(`${root}node_modules/.bin/web-ext`, ['run', '--source-dir', `${root}extension`, '--no-reload', '--no-input',
+// Plain-http traffic to other hosts goes through the fixture server, which plays www.paypal.com (on the deny-list).
+const prefs = ['network.proxy.type=1', 'network.proxy.http=127.0.0.1', 'network.proxy.http_port=8765', 'dom.security.https_first=false',
+  'dom.security.https_first_pbm=false'].flatMap((p) => ['--pref', p]);
+const webExt = spawn(`${root}node_modules/.bin/web-ext`, ['run', '--source-dir', `${root}extension`, '--no-reload', '--no-input', ...prefs,
   '--firefox', process.env.FIREFOX ?? '/Applications/Firefox.app/Contents/MacOS/firefox'], { stdio: 'ignore' });
 
 try {
@@ -173,6 +176,8 @@ try {
   await step('console and network logs', async () => {
     const tree = textOf(await mcp.call('read_page', { tabId, filter: 'interactive' }));
     const btn = /button "Log and fetch" \[(ref_\d+)\]/.exec(tree)[1];
+    // Like Chrome, console capture starts with the first read_console_messages call.
+    assert.match(textOf(await mcp.call('read_console_messages', { tabId })), /^No console messages found for this tab\.\n\nNote: Console tracking starts when this tool is first called\./);
     await mcp.call('computer', { action: 'left_click', ref: btn, tabId });
     await sleep(500);
     const con = textOf(await mcp.call('read_console_messages', { tabId, pattern: 'fixture-error' }));
@@ -198,6 +203,32 @@ try {
     assert.ok(bad.isError);
     assert.match(textOf(bad), /\[computer:scroll_to\] Error: No element found with reference: "ref_99999"/);
     assert.doesNotMatch(textOf(bad), /computer:wait/);
+  });
+
+  await step('denied frames: hidden in tree, block screenshots, never logged', async () => {
+    await mcp.call('navigate', { url: `${B}/deny-frames`, tabId });
+    await sleep(800);
+    const shot = await mcp.call('computer', { action: 'screenshot', tabId });
+    assert.ok(shot.isError, 'denied frame in a closed shadow root blocks the screenshot');
+    assert.match(textOf(shot), /Blocked: a visible frame of this page shows a blocked site/);
+    const found = textOf(await mcp.call('find', { tabId, query: 'inner button' }));
+    assert.doesNotMatch(found, /Inner button/, 'frame nested in a denied frame is not searched');
+    const tree = textOf(await mcp.call('read_page', { tabId, filter: 'interactive' }));
+    const sd = /button "Srcdoc button" \[(ref_\d+_\d+)\]/.exec(tree)?.[1];
+    assert.ok(sd, 'srcdoc frame is readable');
+    await mcp.call('computer', { action: 'left_click', ref: sd, tabId });
+    assert.match(textOf(await mcp.call('read_page', { tabId, filter: 'interactive' })), /"srcdoc clicked"/);
+    const go = /button "Fire requests" \[(ref_\d+)\]/.exec(tree)[1];
+    await mcp.call('computer', { action: 'left_click', ref: go, tabId });
+    await sleep(500);
+    const net = textOf(await mcp.call('read_network_requests', { tabId, include_headers: true }));
+    assert.doesNotMatch(net, /paypal|from=denied|nested=1|X-Denied-Header|leak/i);
+    assert.match(net, /url: http:\/\/127\.0\.0\.1:8765\/deny-frames\n/, 'document request of the new site is logged');
+    assert.match(net, /X-Auth-Key: \[redacted\]/i);
+    assert.match(net, /X-Trace: \[redacted\]/i);
+    assert.match(net, /Set-Cookie: \[redacted\]/i);
+    assert.doesNotMatch(net, /k-secret|secret-cookie/);
+    assert.match(net, /redir-deny\n   method: GET\n   error: redirected to a blocked site/);
   });
 
   await step('resize_window', async () => {

@@ -27,11 +27,19 @@ export function encodeLine(obj) {
 }
 
 // maxLine bounds memory against a peer that never sends a newline; onOversize reports the drop.
+// After an oversized line the rest of that line is skipped up to its newline; later lines parse normally.
 export function lineDecoder(onMessage, { maxLine = 8 * 1024 * 1024, onOversize = () => {}, onMalformed = () => {} } = {}) {
   let buf = '';
+  let skipping = false;
   return (chunk) => {
+    if (skipping) {
+      const nl = chunk.indexOf('\n');
+      if (nl < 0) return;
+      skipping = false;
+      chunk = chunk.slice(nl + 1);
+    }
     buf += chunk;
-    if (buf.length > maxLine && buf.indexOf('\n') < 0) { buf = ''; onOversize(); return; }
+    if (buf.length > maxLine && buf.indexOf('\n') < 0) { buf = ''; skipping = true; onOversize(); return; }
     let i;
     while ((i = buf.indexOf('\n')) >= 0) {
       const line = buf.slice(0, i);

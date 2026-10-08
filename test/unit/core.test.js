@@ -25,6 +25,16 @@ test('line framing skips malformed lines', () => {
   assert.equal(encodeLine({ z: 3 }), '{"z":3}\n');
 });
 
+test('line framing drops the whole oversized line and keeps the stream', () => {
+  const got = [];
+  let over = 0;
+  const push = lineDecoder((m) => got.push(m), { maxLine: 10, onOversize: () => over++ });
+  push('{"big":"0123456789');
+  push('abcdef"}\n{"ok":1}\n');
+  assert.equal(over, 1);
+  assert.deepEqual(got, [{ ok: 1 }]);
+});
+
 test('policy: deny-list host-suffix match and internal pages', () => {
   const deny = ['paypal.com', '*.bank.example', 'https://acme.io/path'];
   assert.equal(CifPolicy.check('https://example.com/a', deny), null);

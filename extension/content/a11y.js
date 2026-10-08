@@ -22,7 +22,9 @@ if (!globalThis.__cifA11y) {
   const INTERACTIVE_ROLES = new Set(['button', 'link', 'textbox', 'searchbox', 'combobox', 'listbox', 'checkbox', 'radio',
     'slider', 'spinbutton', 'switch', 'tab', 'menuitem', 'menuitemcheckbox', 'menuitemradio', 'option', 'treeitem']);
   // Roles whose name comes from their content (a control's text is its name, its children are not listed).
-  const NAME_FROM_CONTENT = new Set([...INTERACTIVE_ROLES, 'heading', 'cell', 'columnheader', 'rowheader', 'label', 'tooltip']);
+  const NAME_FROM_CONTENT = new Set([...INTERACTIVE_ROLES, 'heading', 'cell', 'columnheader', 'rowheader', 'label', 'tooltip', 'alert', 'status']);
+  // Roles worth reporting when they appear after an action (besides controls): popups, toasts, headings.
+  const NOTABLE = new Set(['dialog', 'alertdialog', 'alert', 'status', 'heading', 'menu', 'listbox', 'tooltip', 'tabpanel']);
   const SKIP_TAGS = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE', 'HEAD', 'META', 'LINK']);
 
   function ref(el) {
@@ -216,9 +218,18 @@ if (!globalThis.__cifA11y) {
     });
   }
 
+  // Tree line for an element that appeared after an action, or null when it is not worth reporting.
+  function describe(el) {
+    if (SKIP_TAGS.has(el.tagName) || !el.getClientRects().length || el.closest('[data-cif-ignore]')) return null;
+    for (let n = el; n && n.nodeType === 1; n = n.parentElement) if (hidden(n)) return null;
+    const r = role(el);
+    if (!interactive(el, r) && !NOTABLE.has(r)) return null;
+    return line(el, r, name(el, r));
+  }
+
   globalThis.__cifA11y = {
     setFrameId(id) { frameId = id; },
-    snapshot, find, resolve,
+    snapshot, find, resolve, describe,
     // Center of an element in this frame's viewport (CSS px), scrolled into view first.
     center(r) {
       const el = resolve(r);

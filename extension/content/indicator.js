@@ -31,9 +31,11 @@ if (globalThis.__cifIndicator?.alive()) {
   root.querySelector('button').addEventListener('click', () => browser.runtime.sendMessage({ type: 'stop' }));
 
   let removed = false;
+  let hidden = false; // true only while the model's screenshot is taken
   const attach = () => {
     if (removed) return;
-    if (host.getAttribute('style') !== STYLE) host.setAttribute('style', STYLE);
+    const style = hidden ? STYLE.replace('visibility:visible', 'visibility:hidden') : STYLE;
+    if (host.getAttribute('style') !== style) host.setAttribute('style', style);
     if (host.getAttribute('popover') !== 'manual') host.setAttribute('popover', 'manual');
     if (!host.hasAttribute('data-cif-ignore')) host.setAttribute('data-cif-ignore', '');
     if (!host.isConnected) document.documentElement.append(host);
@@ -50,6 +52,7 @@ if (globalThis.__cifIndicator?.alive()) {
   globalThis.__cifIndicator = {
     alive: () => !removed && host.isConnected,
     attach,
+    setHidden(h) { hidden = h; attach(); },
     remove() { removed = true; observer.disconnect(); host.remove(); },
   };
 }

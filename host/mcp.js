@@ -38,7 +38,9 @@ async function ensureBrowser() {
   }
 }
 
+// Writes the images the extension marked with `save` (save_to_disk) and strips the marker.
 function saveImages(content) {
+  if (!content.some((c) => c.type === 'image' && c.save)) return [];
   const dir = path.join(CIF_DIR, 'screenshots');
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   for (const f of fs.readdirSync(dir)) {
@@ -47,7 +49,8 @@ function saveImages(content) {
   }
   const saved = [];
   for (const c of content) {
-    if (c.type !== 'image') continue;
+    if (c.type !== 'image' || !c.save) continue;
+    delete c.save;
     const file = path.join(dir, `screenshot-${Date.now()}-${saved.length}.${c.mimeType === 'image/png' ? 'png' : 'jpg'}`);
     fs.writeFileSync(file, Buffer.from(c.data, 'base64'), { mode: 0o600 });
     saved.push(file);
@@ -58,11 +61,15 @@ function saveImages(content) {
 export function createServer(client = new BrowserClient()) {
   async function callTool(name, input = {}) {
     if (!TOOL_NAMES.has(name)) return fail(`Unknown tool: ${name}`);
-    if (name === 'javascript_tool' && typeof input.text === 'string') input = { ...input, text: replCode(input.text) };
+    const js = (i) => (typeof i?.text === 'string' ? { ...i, text: replCode(i.text) } : i);
+    if (name === 'javascript_tool') input = js(input);
+    if (name === 'browser_batch' && Array.isArray(input.actions)) {
+      input = { ...input, actions: input.actions.map((a) => (a?.name === 'javascript_tool' ? { ...a, input: js(a.input) } : a)) };
+    }
     try {
       await ensureBrowser();
       const result = await client.request('tool', { name, input }, timeoutFor(name, input));
-      if (input.save_to_disk && Array.isArray(result?.content)) {
+      if (Array.isArray(result?.content)) {
         for (const f of saveImages(result.content)) result.content.push({ type: 'text', text: `Saved to ${f}` });
       }
       return result;
