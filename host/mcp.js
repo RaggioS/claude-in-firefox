@@ -21,7 +21,7 @@ const SCREENSHOT_TTL_MS = 24 * 3600 * 1000;
 
 // Always longer than the extension's own limit (40 s), so the extension's error text wins.
 function timeoutFor(name, input) {
-  if (name === 'computer' && input.action === 'wait') return (Math.min(input.duration ?? 0, 30) + 50) * 1000;
+  if (name === 'browser_batch') return 40000 * Math.min(Math.max(input.actions?.length ?? 1, 1), 15) + 10000;
   return 50000;
 }
 

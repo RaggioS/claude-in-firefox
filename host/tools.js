@@ -90,6 +90,115 @@ export const TOOLS = [
       required: ['action', 'text', 'tabId'],
     },
   },
+  {
+    name: 'read_page',
+    description: "Get an accessibility tree representation of elements on the page. By default returns all elements including non-visible ones. Output is limited to 50000 characters by default. If the output exceeds this limit it is truncated at a line boundary, with a note giving the full size — pass a larger max_chars, or use depth/ref_id to focus on part of the page. Optionally filter for only interactive elements. If you don't have a valid tab ID, use tabs_context_mcp first to get available tabs.",
+    inputSchema: {
+      type: 'object',
+      properties: {
+        depth: { type: 'number', description: 'Maximum depth of the tree to traverse (default: 15). Use a smaller depth if output is too large.' },
+        filter: { type: 'string', enum: ['interactive', 'all'], description: 'Filter elements: "interactive" for buttons/links/inputs only, "all" for all elements including non-visible ones (default: all elements)' },
+        max_chars: { type: 'number', description: 'Maximum characters for output (default: 50000). Set to a higher value if your client can handle large outputs.' },
+        ref_id: { type: 'string', description: 'Reference ID of a parent element to read. Will return the specified element and all its children. Use this to focus on a specific part of the page when output is too large.' },
+        grep: { type: 'string', description: 'Optional case-insensitive regex: keep only lines that match it, plus their ancestors for context.' },
+        ignore_selectors: { type: 'array', items: { type: 'string' }, description: 'Optional CSS selectors whose elements (and their subtrees) are left out, e.g. ["nav", "footer", ".cookie-banner"].' },
+        tabId: tabId('read from'),
+      },
+      required: ['tabId'],
+    },
+  },
+  {
+    name: 'find',
+    description: "Find elements on the page using natural language. Can search for elements by their purpose (e.g., \"search bar\", \"login button\") or by text content (e.g., \"organic mango product\"). Returns up to 20 matching elements with references that can be used with other tools. If more than 20 matches exist, you'll be notified to use a more specific query. If you don't have a valid tab ID, use tabs_context_mcp first to get available tabs.",
+    inputSchema: {
+      type: 'object',
+      properties: {
+        query: { type: 'string', description: 'Natural language description of what to find (e.g., "search bar", "add to cart button", "product title containing organic")' },
+        tabId: tabId('search in'),
+      },
+      required: ['query', 'tabId'],
+    },
+  },
+  {
+    name: 'form_input',
+    description: "Set values in form elements using element reference ID from the read_page tool. If you don't have a valid tab ID, use tabs_context_mcp first to get available tabs.",
+    inputSchema: {
+      type: 'object',
+      properties: {
+        action_summary: { type: 'string', description: "A few words saying what this form fill does on the page and to what, for example 'Sets the delivery date to 29 September'. State the effect only, and accurately: no reasons, nothing about what you were asked or allowed to do, no passwords or other secrets." },
+        ref: { type: 'string', description: 'Element reference ID from the read_page tool (e.g., "ref_1", "ref_2")' },
+        tabId: tabId('set form value in'),
+        value: { type: ['string', 'boolean', 'number'], description: 'The value to set. For checkboxes use boolean, for selects use option value or text, for other inputs use appropriate string/number' },
+      },
+      required: ['ref', 'value', 'tabId'],
+    },
+  },
+  {
+    name: 'read_console_messages',
+    description: "Read browser console messages (console.log, console.error, console.warn, etc.) from a specific tab. Useful for debugging JavaScript errors, viewing application logs, or understanding what's happening in the browser console. Returns console messages from the current domain only. If you don't have a valid tab ID, use tabs_context_mcp first to get available tabs. IMPORTANT: Always provide a pattern to filter messages - without a pattern, you may get too many irrelevant messages.",
+    inputSchema: {
+      type: 'object',
+      properties: {
+        clear: { type: 'boolean', description: 'If true, clear the console messages after reading to avoid duplicates on subsequent calls. Default is false.' },
+        limit: { type: 'number', description: 'Maximum number of messages to return. Defaults to 100. Increase only if you need more results.' },
+        onlyErrors: { type: 'boolean', description: 'If true, only return error and exception messages. Default is false (return all message types).' },
+        pattern: { type: 'string', description: "Regex pattern to filter console messages. Only messages matching this pattern will be returned (e.g., 'error|warning' to find errors and warnings, 'MyApp' to filter app-specific logs). You should always provide a pattern to avoid getting too many irrelevant messages." },
+        tabId: tabId('read console messages from'),
+      },
+      required: ['tabId'],
+    },
+  },
+  {
+    name: 'read_network_requests',
+    description: "Read HTTP network requests (XHR, Fetch, documents, images, etc.) from a specific tab. Useful for debugging API calls, monitoring network activity, or understanding what requests a page is making. Returns all network requests made by the current page, including cross-origin requests. Requests are automatically cleared when the page navigates to a different domain. If you don't have a valid tab ID, use tabs_context_mcp first to get available tabs.",
+    inputSchema: {
+      type: 'object',
+      properties: {
+        clear: { type: 'boolean', description: 'If true, clear the network requests after reading to avoid duplicates on subsequent calls. Default is false.' },
+        limit: { type: 'number', description: 'Maximum number of requests to return. Defaults to 100. Increase only if you need more results.' },
+        tabId: tabId('read network requests from'),
+        urlPattern: { type: 'string', description: "Optional URL pattern to filter requests. Only requests whose URL contains this string will be returned (e.g., '/api/' to filter API calls, 'example.com' to filter by domain)." },
+        include_headers: { type: 'boolean', description: 'If true, also return request and response headers. Authorization, Cookie, Set-Cookie and similar credential headers are always redacted. Default is false.' },
+      },
+      required: ['tabId'],
+    },
+  },
+  {
+    name: 'resize_window',
+    description: "Resize the current browser window to specified dimensions. Useful for testing responsive designs or setting up specific screen sizes. If you don't have a valid tab ID, use tabs_context_mcp first to get available tabs.",
+    inputSchema: {
+      type: 'object',
+      properties: {
+        height: { type: 'number', description: 'Target window height in pixels' },
+        tabId: tabId('get the window for'),
+        width: { type: 'number', description: 'Target window width in pixels' },
+      },
+      required: ['width', 'height', 'tabId'],
+    },
+  },
+  {
+    name: 'browser_batch',
+    description: "Execute a sequence of browser tool calls in ONE round trip. Each item is {name, input} where input is exactly what you'd pass to that tool standalone. Actions execute SEQUENTIALLY (not in parallel) and stop on the first error. Use this tool extensively to quickly execute work whenever you can predict two or more steps ahead — e.g. navigate, click a field, type, press Return, screenshot. Each tool's own permission check runs per item — if an action navigates to a domain without permission, the next item's check fails and the batch stops. Screenshots and other images are returned interleaved with outputs; coordinates you write in THIS batch refer to the screenshot taken BEFORE this call. browser_batch cannot be nested.",
+    inputSchema: {
+      type: 'object',
+      properties: {
+        actions: {
+          type: 'array',
+          minItems: 1,
+          description: 'List of tool calls to execute sequentially. Example: [{"name":"computer","input":{"action":"left_click","coordinate":[100,200],"tabId":123}},{"name":"computer","input":{"action":"type","text":"hello","tabId":123}},{"name":"navigate","input":{"url":"https://example.com","tabId":123}}]',
+          items: {
+            type: 'object',
+            properties: {
+              input: { type: 'object', description: "That tool's input — same shape you'd pass when calling it directly. For computer items whose action is left_click, right_click, double_click, triple_click, left_click_drag, key or type, and for form_input items, include action_summary in the item's input, as you would when calling that tool directly." },
+              name: { type: 'string', description: 'Tool name (e.g. computer, navigate, find, tabs_create_mcp). browser_batch cannot be nested.' },
+            },
+            required: ['name', 'input'],
+          },
+        },
+      },
+      required: ['actions'],
+    },
+  },
 ];
 
 export const INSTRUCTIONS = `Browser automation tools for the user's own, logged-in Firefox profile (Claude in Firefox).

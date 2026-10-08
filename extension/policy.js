@@ -10,7 +10,12 @@ var CifPolicy = (() => {
   const ALWAYS_BLOCKED_HOSTS = ['addons.mozilla.org', 'accounts.firefox.com'];
   const ALLOWED_SCHEMES = ['http:', 'https:', 'data:'];
 
-  const normalize = (entry) => String(entry).trim().toLowerCase().replace(/^\*\./, '').replace(/^https?:\/\//, '').replace(/\/.*$/, '').replace(/\.+$/, '');
+  // Entries go through the URL parser like page hosts do: IDN to punycode, port and path dropped.
+  const normalize = (entry) => {
+    const e = String(entry).trim().toLowerCase().replace(/^\*\./, '').replace(/^[a-z][a-z0-9+.-]*:\/\//, '');
+    if (!e) return '';
+    try { return new URL('http://' + e).hostname.replace(/\.+$/, ''); } catch { return ''; }
+  };
   const hostMatches = (host, entry) => host === entry || host.endsWith('.' + entry);
 
   // Returns null when allowed, or a human-readable reason when blocked.

@@ -39,6 +39,8 @@ test('policy: deny-list host-suffix match and internal pages', () => {
   assert.match(CifPolicy.check('about:config', deny), /cannot be automated/);
   assert.match(CifPolicy.check('moz-extension://x/y', deny), /cannot be automated/);
   assert.match(CifPolicy.check('https://addons.mozilla.org/it/', deny), /protected/);
+  assert.match(CifPolicy.check('https://xn--bcher-kva.de/', ['bücher.de']), /deny-list/);
+  assert.match(CifPolicy.check('https://shop.example:8443/', ['shop.example:8443']), /deny-list/);
   assert.ok(CifPolicy.STARTER_DENY_LIST.includes('paypal.com'));
 });
 

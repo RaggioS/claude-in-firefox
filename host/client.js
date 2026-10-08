@@ -29,11 +29,12 @@ export class BrowserClient {
       socket.once('error', (e) => reject(new Error(`Cannot reach Firefox (${e.code}). Is Firefox running with the extension enabled?`)));
     });
     socket.setEncoding('utf8');
-    socket.on('data', lineDecoder((msg) => this.onMessage(msg)));
+    // An oversized reply cannot be matched to its call: fail every pending call now, not after the timeout.
+    socket.on('data', lineDecoder((msg) => this.onMessage(msg), { onOversize: () => socket.destroy(new Error('reply too large')) }));
     socket.on('error', () => {});
     socket.on('close', () => {
       this.socket = null;
-      for (const p of this.pending.values()) { clearTimeout(p.timer); p.reject(new Error('Firefox disconnected (browser closed or extension reloaded).')); }
+      for (const p of this.pending.values()) { clearTimeout(p.timer); p.reject(new Error('Firefox disconnected (browser closed or extension reloaded, or the reply was too large).')); }
       this.pending.clear();
     });
     this.socket = socket;

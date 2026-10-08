@@ -12,6 +12,15 @@ const routes = {
   '/csp': [{ 'Content-Security-Policy': "script-src 'self'; style-src 'self'" }, page('CSP fixture', '<h1 id="t">Strict CSP</h1>')],
   '/style-csp': [{ 'Content-Security-Policy': "style-src 'self'" }, page('Style CSP fixture', '<h1>Strict style CSP</h1>')],
   '/redirect': [{ Location: 'http://127.0.0.1:8765/plain' }, '', 302],
+  '/form': [{}, page('Form fixture', `<main><h1>Sign up</h1><form id="f" onsubmit="event.preventDefault(); document.getElementById('out').textContent = 'submitted:' + this.name.value">
+<label>Full name <input name="name" placeholder="Your name"></label>
+<label>Country <select name="country"><option value="it">Italy</option><option value="fr">France</option></select></label>
+<label><input type="checkbox" name="terms"> Accept terms</label>
+<button type="submit">Create account</button></form>
+<button id="log" onclick="console.error('fixture-error ' + 7); fetch('/api/ping?x=1')">Log and fetch</button>
+<p id="out"></p><iframe id="child" title="Child frame" src="http://localhost:8765/child" width="400" height="150"></iframe></main>`)],
+  '/child': [{}, page('Child', '<button id="inner" onclick="this.textContent=\'inner clicked\'">Inner button</button>')],
+  '/api/ping?x=1': [{ 'Content-Type': 'application/json' }, '{"ok":true}'],
 };
 
 export function startFixtures(port = 8765) {

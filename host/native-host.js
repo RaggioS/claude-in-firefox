@@ -33,6 +33,10 @@ export async function listen(server, sockPath, { attempts = 20, delayMs = 250 } 
     catch (e) {
       if (e.code !== 'EADDRINUSE') throw e;
       if (await isLive(sockPath)) { await sleep(delayMs); continue; }
+      // Linux reports ECONNREFUSED for a regular file too: only ever unlink an actual socket.
+      let st = null;
+      try { st = fs.lstatSync(sockPath); } catch (err) { if (err.code !== 'ENOENT') throw err; }
+      if (st && !st.isSocket()) throw new Error(`not a socket, refusing to replace: ${sockPath}`);
       try { fs.unlinkSync(sockPath); } catch (err) { if (err.code !== 'ENOENT') throw err; }
     }
   }

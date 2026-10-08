@@ -1,14 +1,15 @@
 'use strict';
-// "Claude is working" overlay: orange frame + Stop pill. Best effort against hostile pages: top layer
-// (popover), inline !important display, re-attached when removed, closed shadow root. A page can still
-// cover or fight it; the trustworthy signals are the toolbar badge and the orange "Claude" tab group.
-if (!globalThis.__cifIndicator?.alive() && document.documentElement) {
-  const host = document.createElement('cif-indicator');
-  host.setAttribute('data-cif-ignore', '');
-  host.setAttribute('popover', 'manual');
-  host.style.cssText = 'display:block!important;position:fixed!important;inset:0!important;width:100vw!important;height:100vh!important;'
+// "Claude is working" overlay: orange frame + Stop pill. Best effort against hostile pages: plain <div> host
+// (custom elements cannot redefine it), top layer (popover), inline !important display restored when the page
+// changes it, re-attached when removed, closed shadow root. A page can still cover or fight it; the trustworthy
+// signals are the toolbar badge and the orange "Claude" tab group.
+if (globalThis.__cifIndicator?.alive()) {
+  globalThis.__cifIndicator.attach();
+} else if (document.documentElement) {
+  const STYLE = 'display:block!important;position:fixed!important;inset:0!important;width:100vw!important;height:100vh!important;'
     + 'margin:0!important;padding:0!important;border:0!important;background:transparent!important;overflow:visible!important;'
     + 'pointer-events:none!important;opacity:1!important;visibility:visible!important;z-index:2147483647!important';
+  const host = document.createElement('div');
   const root = host.attachShadow({ mode: 'closed' });
   // Constructed stylesheet: page CSP (style-src) does not apply to it, unlike an inline <style>.
   const sheet = new CSSStyleSheet();
@@ -31,17 +32,24 @@ if (!globalThis.__cifIndicator?.alive() && document.documentElement) {
 
   let removed = false;
   const attach = () => {
+    if (removed) return;
+    if (host.getAttribute('style') !== STYLE) host.setAttribute('style', STYLE);
+    if (host.getAttribute('popover') !== 'manual') host.setAttribute('popover', 'manual');
+    if (!host.hasAttribute('data-cif-ignore')) host.setAttribute('data-cif-ignore', '');
     if (!host.isConnected) document.documentElement.append(host);
     try { if (!host.matches(':popover-open')) host.showPopover(); } catch {}
   };
-  const observer = new MutationObserver(() => { if (!removed && !host.isConnected) attach(); });
+  const observer = new MutationObserver(attach);
   observer.observe(document.documentElement, { childList: true });
+  observer.observe(host, { attributes: true });
+  host.addEventListener('toggle', (e) => { if (e.newState === 'closed') attach(); });
   attach();
   // Lets the e2e run check, from the page, that styling survived the page's CSP.
   host.setAttribute('data-cif-styled', String(getComputedStyle(root.querySelector('.pill')).position === 'fixed'));
 
   globalThis.__cifIndicator = {
     alive: () => !removed && host.isConnected,
+    attach,
     remove() { removed = true; observer.disconnect(); host.remove(); },
   };
 }
