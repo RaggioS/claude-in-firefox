@@ -21,6 +21,12 @@ test('uploads: only shared folders, never hidden or credential files', () => {
   for (const bad of [path.join(tmp, '.ssh', 'config'), path.join(tmp, 'server.pem'), path.join(tmp, 'link.txt'), '/etc/hosts']) {
     assert.throws(() => readUploads([bad], roots), /File not allowed/, bad);
   }
+  for (const name of ['prod.tfstate', 'kubeconfig', 'service-account-x.json', 'secrets.yaml', 'app.sqlite', 'AuthKey.p8', 'vpn.ovpn']) {
+    fs.writeFileSync(path.join(tmp, name), 'x');
+    assert.throws(() => readUploads([path.join(tmp, name)], roots), /File not allowed/, name);
+  }
+  fs.writeFileSync(path.join(tmp, 'notes.txt'), 'see\n-----BEGIN OPENSSH PRIVATE KEY-----\n');
+  assert.throws(() => readUploads([path.join(tmp, 'notes.txt')], roots), /contains credentials/);
   assert.throws(() => readUploads(['a.pdf'], roots), /Not an absolute path/);
   fs.writeFileSync(path.join(tmp, 'big.bin'), Buffer.alloc(11 * 1024 * 1024));
   assert.throws(() => readUploads([path.join(tmp, 'big.bin')], roots), /under 10 MB/);
@@ -28,6 +34,7 @@ test('uploads: only shared folders, never hidden or credential files', () => {
 
 test('uploads: a session in the home folder does not share it', () => {
   assert.ok(!uploadRoots(os.homedir()).includes(fs.realpathSync(os.homedir())));
+  assert.ok(!uploadRoots('/').includes('/'));
   assert.ok(uploadRoots(tmp).includes(tmp));
 });
 

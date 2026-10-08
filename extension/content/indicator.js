@@ -26,9 +26,10 @@ if (globalThis.__cifIndicator?.alive()) {
       transition: background .15s ease; }
     button:hover { background: hsl(0 70% 55%); }
     @keyframes pulse { 50% { opacity: .55; } }`);
-  // Hiding for the model's screenshots swaps a sheet inside the closed shadow root: nothing the page can observe.
+  // Hiding for the model's screenshots swaps a sheet inside the closed shadow root and uses opacity (hit
+  // testing unchanged): nothing the page can observe.
   const hideSheet = new CSSStyleSheet();
-  hideSheet.replaceSync('.frame, .pill { visibility: hidden !important; }');
+  hideSheet.replaceSync('.frame, .pill { opacity: 0 !important; animation: none !important; transition: none !important; }');
   root.adoptedStyleSheets = [sheet];
   root.innerHTML = '<div class="frame"></div><div class="pill"><span class="dot"></span><span>Claude is working in this tab</span><button type="button">Stop</button></div>';
   root.querySelector('button').addEventListener('click', () => browser.runtime.sendMessage({ type: 'stop' }));

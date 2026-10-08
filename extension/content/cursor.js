@@ -23,7 +23,7 @@ if (!globalThis.__cifCursor && document.documentElement) {
       animation: fade 1.2s ease-out forwards; }
     @keyframes fade { 70% { opacity: 1; } to { opacity: 0; } }`);
   const hideSheet = new CSSStyleSheet();
-  hideSheet.replaceSync('.layer { visibility: hidden !important; }');
+  hideSheet.replaceSync('.layer { opacity: 0 !important; }');
   root.adoptedStyleSheets = [sheet];
   root.innerHTML = `<div class="layer"><svg class="cursor" viewBox="0 0 24 24"><path d="M4 2l15 9.5-6.5 1.6L9.6 20z"
     fill="hsl(15 63% 60%)" stroke="#fff" stroke-width="1.6" stroke-linejoin="round"/></svg><div class="label"></div></div>`;

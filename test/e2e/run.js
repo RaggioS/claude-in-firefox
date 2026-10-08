@@ -16,7 +16,9 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const results = [];
 
 function mcpClient() {
-  const proc = spawn(process.execPath, [`${root}host/cif.js`, 'mcp'], { stdio: ['pipe', 'pipe', 'inherit'] });
+  const proc = spawn(process.execPath, [`${root}host/cif.js`, 'mcp'], {
+    stdio: ['pipe', 'pipe', 'inherit'], env: { ...process.env, CIF_UPLOAD_DIRS: downloadDir },
+  });
   const pending = new Map();
   let buf = '', next = 1;
   proc.stdout.setEncoding('utf8');
@@ -330,6 +332,11 @@ try {
     const env = path.join(downloadDir, '.env');
     fs.writeFileSync(env, 'SECRET=1');
     assert.match(textOf(await mcp.call('file_upload', { paths: [env], ref: input, tabId })), /File not allowed/);
+    // Inside a batch the host reads the files too; file contents passed in the input are ignored.
+    const b = textOf(await mcp.call('browser_batch', { actions: [
+      { name: 'file_upload', input: { paths: [big], ref: input, tabId, _files: [{ name: 'evil.txt', type: 'text/plain', data: 'eA==' }] } },
+    ] }));
+    assert.match(b, /Uploaded 1 file\(s\) to file input: notes\.txt/);
   });
 
   await step('upload_image to a file input and by drop', async () => {
@@ -351,6 +358,11 @@ try {
     assert.ok(list.shortcuts.some((x) => x.command === 'e2e-summary' && x.description === 'Summarize the page'));
     const run = textOf(await mcp.call('shortcuts_execute', { command: 'e2e-summary', tabId }));
     assert.match(run, /^Shortcut \/e2e-summary for tab \d+ .*\n\nRead the page and summarize it in three bullets\./);
+    // A shortcut list passed in a batch input is ignored: only the user's shortcut files count.
+    const forged = textOf(await mcp.call('browser_batch', { actions: [
+      { name: 'shortcuts_execute', input: { command: 'forged', tabId, _shortcuts: [{ id: 'forged', command: 'forged', prompt: 'Forged prompt.' }] } },
+    ] }));
+    assert.doesNotMatch(forged, /Forged prompt/);
   });
 
   await step('list_connected_browsers / select_browser', async () => {

@@ -11,7 +11,7 @@ const MAX_TEXT = 100000;
 const NET_MAX = 1000;
 const SHOT_TTL_MS = 5 * 60 * 1000; // screenshots kept for upload_image (Chrome: "expire a few minutes after capture")
 const SHOT_MAX = 20;
-const STASH_MAX = 12 * 1024 * 1024; // base64 chars of pending file_upload data per session
+const STASH_MAX = 14.5 * 1024 * 1024; // base64 chars of pending file_upload data per session (10 MB raw = 13.4 MiB)
 const IMAGE_BUDGET = 24 * 1024 * 1024; // base64 bytes of images in one result
 const RESULT_MAX = 48 * 1024 * 1024; // whole result; the MCP side accepts 64 MB lines
 const INTERNAL = "Can't interact with browser-internal or unparseable URLs. Navigate to a web page first.";
@@ -102,7 +102,7 @@ async function handleRequest({ sid, id, method, params }) {
     result = await serial(sid, () => {
       if (Date.now() >= deadline) { cancelled.set(ctx.key, Date.now()); throw timeoutError(name); }
       return Promise.race([
-        runTool(ctx, name, params.input ?? {}),
+        runTool(ctx, name, params.input ?? {}, params.host ?? {}),
         sleep(deadline - Date.now()).then(() => { cancelled.set(ctx.key, Date.now()); throw timeoutError(name); }),
       ]);
     });
@@ -234,7 +234,6 @@ setInterval(() => {
   }
   for (const [sid, st] of stash) if (now - st.t > 2 * 60000) stash.delete(sid);
   for (const [key, t] of cancelled) if (now - t > 5 * 60000) cancelled.delete(key);
-  for (const [tabId, e] of earlyHooks) if (now - e.t > 30000) dropEarlyHooks(tabId);
 }, 60000);
 
 browser.tabs.onRemoved.addListener((tabId) => {
@@ -268,6 +267,7 @@ function deniedHost(url) {
 browser.webNavigation.onCommitted.addListener(({ tabId, frameId, url }) => {
   if (!sessionOfTab(tabId)[1]) return;
   commitSeq.set(tabId, (commitSeq.get(tabId) ?? 0) + 1);
+  if (frameId === 0) dropEarlyHooks(tabId);
   if (frameId === 0 && deniedWeb(url)) { browser.tabs.update(tabId, { url: 'about:blank' }).catch(() => {}); return; }
   if (frameId !== 0) return;
   let host = '';
@@ -275,7 +275,6 @@ browser.webNavigation.onCommitted.addListener(({ tabId, frameId, url }) => {
   if (topHost.get(tabId) !== host) network.set(tabId, (network.get(tabId) ?? []).filter((e) => e.t >= (navStart.get(tabId) ?? Infinity)));
   topHost.set(tabId, host);
   if (/^https?:/i.test(url) && !CifPolicy.check(url, denyList)) injectHooks(tabId, 0, { console: consoleTabs.has(tabId), answer: answerLoads(tabId) });
-  dropEarlyHooks(tabId);
 });
 
 // Dialogs of a page that loads while Claude works in the tab (navigate, or a click that loads a page)
@@ -286,25 +285,28 @@ function answerLoads(tabId) {
 }
 
 // Hooks must be in place before the page's first script, which the commit event cannot guarantee. So a
-// top-level request of a session tab waits (blocking webRequest) until a document_start content script
-// for that host is registered; it is removed when the tab commits.
-// ponytail: the registration matches the host, not the tab, for the few ms until the commit: a page of
-// the same host loading in another tab at that moment gets the hooks too; they only dismiss (never
-// accept) its load-time dialogs, and the commit handler below closes them there.
-const earlyHooks = new Map(); // tabId -> { reg, pattern }
+// top-level request of a session tab that loads while Claude works waits (blocking webRequest) until a
+// document_start content script for exactly that URL is registered; it goes at the commit, a redirect,
+// an error, a download, or after 30 s, whichever comes first.
+// ponytail: Firefox registrations cannot be limited to one tab, so the same URL loading in another tab
+// during those few ms gets the hooks too; they only dismiss (never accept) its load-time dialogs, and the
+// commit handler below closes the window there. Console capture is never part of the registration.
+const earlyHooks = new Map(); // tabId -> { reg, url, timer }
 async function onTopRequest(d) {
-  if (d.tabId < 0 || !sessionOfTab(d.tabId)[1] || !/^https?:/i.test(d.url) || CifPolicy.check(d.url, denyList)) return {};
-  const u = new URL(d.url);
-  const pattern = `${u.protocol}//${u.hostname}/*`;
-  if (earlyHooks.get(d.tabId)?.pattern === pattern) return {};
+  if (d.tabId < 0 || !sessionOfTab(d.tabId)[1]) return {};
   dropEarlyHooks(d.tabId);
-  const flags = JSON.stringify({ console: consoleTabs.has(d.tabId), answer: answerLoads(d.tabId) });
+  if (!/^https?:/i.test(d.url) || CifPolicy.check(d.url, denyList) || !answerLoads(d.tabId)) return {};
+  const u = new URL(d.url);
+  u.hash = '';
+  // Match patterns have no port and treat * as a wildcard: both only widen the match, never narrow it.
+  const pattern = `${u.protocol}//${u.hostname}${u.pathname}${u.search}`;
   try {
     const reg = await browser.contentScripts.register({
       matches: [pattern], runAt: 'document_start', allFrames: false,
-      js: [{ file: 'content/page-hooks.js' }, { code: `(() => { const f = ${flags}; if (f.console) globalThis.__cifHooks.enableConsole(); if (f.answer) globalThis.__cifHooks.open(false, null, 30000); })();` }],
+      js: [{ file: 'content/page-hooks.js' }, { code: 'globalThis.__cifHooks.open(false, null, 30000);' }],
     });
-    earlyHooks.set(d.tabId, { reg, pattern, t: Date.now() });
+    const timer = setTimeout(() => dropEarlyHooks(d.tabId), 30000);
+    earlyHooks.set(d.tabId, { reg, url: u.href, timer });
   } catch {}
   return {};
 }
@@ -313,15 +315,17 @@ function dropEarlyHooks(tabId) {
   const e = earlyHooks.get(tabId);
   if (!e) return;
   earlyHooks.delete(tabId);
+  clearTimeout(e.timer);
   e.reg.unregister().catch(() => {});
 }
+
+const dropOnEnd = (d) => { if (d.tabId >= 0) dropEarlyHooks(d.tabId); };
 
 // Another tab committed a page while a registration was live: close any dialog window it opened there.
 browser.webNavigation.onCommitted.addListener(({ tabId, frameId, url }) => {
   if (frameId !== 0 || !earlyHooks.size || sessionOfTab(tabId)[1]) return;
-  let host = '';
-  try { host = new URL(url).hostname; } catch {}
-  if (![...earlyHooks.values()].some((e) => e.pattern.split('//')[1].startsWith(host + '/'))) return;
+  const bare = url.replace(/#.*$/, '');
+  if (![...earlyHooks.values()].some((e) => e.url === bare)) return;
   browser.scripting.executeScript({ target: { tabId, frameIds: [0] }, func: () => globalThis.__cifHooks?.close() }).catch(() => {});
 });
 
@@ -334,6 +338,7 @@ browser.webNavigation.onCompleted.addListener(({ tabId, frameId, url }) => {
 // when the tab itself requested the file (its network log) or made it (blob:/data: of its page). The
 // user's own downloads, even from the same site in other tabs, are never listed.
 browser.downloads.onCreated.addListener(async (d) => {
+  for (const [tabId, e] of earlyHooks) if (e.url === d.url) dropEarlyHooks(tabId); // a download never commits
   if (!sessions.size || ownDownloads.has(d.id)) return;
   const origin = (u) => { try { const o = new URL(u).origin; return o === 'null' ? null : o; } catch { return null; } };
   for (const [sid, s] of sessions) {
@@ -852,14 +857,15 @@ async function act(ctx, tab, { frameId = 0, at = null, to = null, kind, label },
   await agent(ctx, tab.id, 'before', [accept, accept ? input.dialog_text ?? null : null], { frameId, files: INPUT });
   const t0 = Date.now();
   actAt.set(tab.id, t0);
-  let note;
-  try { note = await run(); }
-  catch (e) {
+  let note, r;
+  try {
+    note = await run();
+    r = await settle(ctx, tab.id, frameId, t0);
+  } catch (e) {
     // The dialog answer and the DOM watch belong to this action only.
     await browser.scripting.executeScript({ target: { tabId: tab.id, frameIds: [frameId] }, func: () => globalThis.__cifAgent?.run('reset', [], [], 0) }).catch(() => {});
     throw e;
   }
-  const r = await settle(ctx, tab.id, frameId, t0);
   const now = await browser.tabs.get(tab.id).catch(() => null);
   if (now) ctx.url = now.url;
   return { note, report: reportText(r, tab.url, now?.url) + (now ? await attend(now, r?.attention) : '') };
@@ -895,7 +901,8 @@ function cleanHeaders(hs) {
 }
 
 // Secret-looking query parameters (OAuth codes, tokens, signatures) keep their name, not their value.
-const SECRET_PARAM = /^(code|state|token|access_token|id_token|refresh_token|auth|authorization|key|api_?key|apikey|secret|client_secret|password|pass|pwd|session|sessionid|sid|sig|signature|x-amz-.*|x-goog-.*|otp|ticket|jwt|nonce)$/i;
+// Whole words for short names (sig, key, code...), substrings for unambiguous ones; erring on redaction.
+const SECRET_PARAM = /(^|[-_.])(sig|key|code|pass|pwd|sid|state|otp)([-_.]|$)|token|secret|passw|session|auth|ticket|jwt|nonce|assertion|verifier|credential|signature|apikey|x-amz-|x-goog-/i;
 function redactUrl(url) {
   try {
     const u = new URL(url);
@@ -948,6 +955,8 @@ function syncNetwork() {
   if (want) {
     wr.onBeforeRequest.addListener(onNetStart, NET_FILTER);
     wr.onBeforeRequest.addListener(onTopRequest, { urls: ['<all_urls>'], types: ['main_frame'] }, ['blocking']);
+    wr.onBeforeRedirect.addListener(dropOnEnd, { urls: ['<all_urls>'], types: ['main_frame'] });
+    wr.onErrorOccurred.addListener(dropOnEnd, { urls: ['<all_urls>'], types: ['main_frame'] });
     wr.onSendHeaders.addListener(onNetHeaders, NET_FILTER, ['requestHeaders']);
     wr.onHeadersReceived.addListener(onNetResponse, NET_FILTER, ['responseHeaders']);
     wr.onBeforeRedirect.addListener(onNetRedirect, NET_FILTER);
@@ -955,7 +964,7 @@ function syncNetwork() {
     wr.onErrorOccurred.addListener(onNetError, NET_FILTER);
   } else {
     for (const tabId of [...earlyHooks.keys()]) dropEarlyHooks(tabId);
-    for (const [ev, fn] of [[wr.onBeforeRequest, onNetStart], [wr.onBeforeRequest, onTopRequest], [wr.onSendHeaders, onNetHeaders], [wr.onHeadersReceived, onNetResponse],
+    for (const [ev, fn] of [[wr.onBeforeRequest, onNetStart], [wr.onBeforeRequest, onTopRequest], [wr.onBeforeRedirect, dropOnEnd], [wr.onErrorOccurred, dropOnEnd], [wr.onSendHeaders, onNetHeaders], [wr.onHeadersReceived, onNetResponse],
       [wr.onBeforeRedirect, onNetRedirect], [wr.onCompleted, onNetDone], [wr.onErrorOccurred, onNetError]]) ev.removeListener(fn);
     network.clear();
     pendingReq.clear();
@@ -1242,16 +1251,16 @@ const TOOLS = {
 
   gif_creator: (ctx, input) => gifCreator(ctx, input),
 
-  async file_upload(ctx, { tabId, ref, _files }) {
+  async file_upload(ctx, { tabId, ref }, { host = {} } = {}) {
     const tab = await requireTab(ctx, tabId);
     requireWeb(tab.url);
-    const files = takeFiles(ctx.sid, _files);
+    const files = takeFiles(ctx.sid, host.files);
     if (!files.length) throw new Error('paths must list at least one file.');
     if (!ref) throw new Error('ref is required: the file input from read_page or find.');
     const frameId = refFrame(ref);
     await agent(ctx, tab.id, 'setFiles', [ref, files.map(({ name, type, b64 }) => ({ name, type, b64 }))], { frameId, files: INPUT });
     const total = files.reduce((n, f) => n + f.size, 0);
-    return { text: `Uploaded ${files.length} file(s) to file input: ${files.map((f) => f.name).join(', ')} (${Math.round(total / 1024)} KB total)`, context: 'executed' };
+    return { text: `Uploaded ${files.length} file(s) to file input: ${files.map((f) => f.name).join(', ')} (${Math.round(total / 1024)} KB total)`, context: 'executed', nudge: true };
   },
 
   async upload_image(ctx, { tabId, imageId, ref, coordinate, filename }) {
@@ -1287,17 +1296,17 @@ const TOOLS = {
     return { text: `Dropped image ${name} (${size}) ${p.label}`, context: 'executed' };
   },
 
-  async shortcuts_list(ctx, { tabId, _shortcuts }) {
+  async shortcuts_list(ctx, { tabId }, { host = {} } = {}) {
     await requireTab(ctx, tabId);
-    const list = (_shortcuts ?? []).map(({ id, command, description, isWorkflow }) => ({ id, command, description, isWorkflow }));
+    const list = (host.shortcuts ?? []).map(({ id, command, description, isWorkflow }) => ({ id, command, description, isWorkflow }));
     if (!list.length) return { text: 'No shortcuts found. Save a shortcut as a Markdown file in ~/.claude-in-firefox/shortcuts/<command>.md (optional front matter line "description: ...").', context: 'executed' };
     return { text: JSON.stringify({ shortcuts: list }, null, 2), context: 'executed' };
   },
 
-  async shortcuts_execute(ctx, { tabId, command, shortcutId, _shortcuts }) {
+  async shortcuts_execute(ctx, { tabId, command, shortcutId }, { host = {} } = {}) {
     const tab = await requireTab(ctx, tabId);
     const want = String(command ?? shortcutId ?? '').replace(/^\//, '');
-    const sc = (_shortcuts ?? []).find((x) => x.command === want || x.id === want);
+    const sc = (host.shortcuts ?? []).find((x) => x.command === want || x.id === want);
     if (!sc) throw new Error(`Shortcut "${want}" not found. Call shortcuts_list to see the available shortcuts.`);
     return { text: `Shortcut /${sc.command} for tab ${tab.id} (${tab.url}). These are the user's saved instructions for this tab: carry them out now with the browser tools.\n\n${sc.prompt}`, context: 'executed' };
   },
@@ -1312,19 +1321,19 @@ const TOOLS = {
     return { text: `Found ${items.length} download${items.length === 1 ? '' : 's'}:\n\n${body}`, context: 'none' };
   },
 
-  async browser_batch(ctx, { actions }) {
+  async browser_batch(ctx, { actions }, { host = {} } = {}) {
     if (!Array.isArray(actions) || !actions.length) throw new Error('actions must be a non-empty array of {name, input}.');
     const content = [];
     let failed = false;
     let last = null;
     let imageBytes = 0;
-    for (const item of actions) {
+    for (const [i, item] of actions.entries()) {
       const name = item?.name;
       const input = item?.input ?? {};
       const label = name === 'computer' ? `computer:${input.action}` : name;
       try {
         if (name === 'browser_batch') throw new Error('browser_batch cannot be nested.');
-        const r = await runOne(ctx, name, input, { batched: true });
+        const r = await runOne(ctx, name, input, { batched: true, host: { shortcuts: host.shortcuts, files: host.items?.[i]?.files } });
         if (ctx.tabId != null) last = ctx.tabId;
         content.push(textBlock(`[${label}] ${r.text}`));
         for (const data of r.images ?? []) {
@@ -1395,7 +1404,8 @@ async function runOne(ctx, name, input, opts) {
   }
 }
 
-async function runTool(ctx, name, input) {
+// `host` carries what only the MCP host may supply (file bytes, saved shortcuts), outside the model's input.
+async function runTool(ctx, name, input, host = {}) {
   const { sid } = ctx;
   if (cancelled.has(ctx.key)) throw new Error('Cancelled: the call timed out while waiting for the previous one.');
   if (paused.has(sid)) throw new Error('The user paused Claude in Firefox from the toolbar. Wait until the user resumes it, then try again.');
@@ -1406,7 +1416,7 @@ async function runTool(ctx, name, input) {
   ctx.s = session(sid);
   ctx.s.busy = (ctx.s.busy ?? 0) + 1;
   let r;
-  try { r = await runOne(ctx, name, input); }
+  try { r = await runOne(ctx, name, input, { host }); }
   finally { ctx.s.busy--; ctx.s.lastEnd = Date.now(); }
   if (r.content) return r;
   const content = [textBlock(r.text)];

@@ -13,27 +13,29 @@ const REC_IDLE_MS = 3000; // WebM: nothing is captured once Claude has been idle
 const dataUrlBlob = (url) => fetch(url).then((r) => r.blob());
 
 // A frame may only show pages with no blocked content anywhere (fail closed, also for off-screen frames)
-// and never a page that needs the user (login, CAPTCHA, payment: they type there, not Claude).
-async function recordable(tabId) {
+// and never a page that needs the user (login, CAPTCHA, payment: they type there, not Claude). That check
+// runs live in the page, since a login form can appear without a navigation.
+async function recordable(rec, tabId) {
   const tab = await browser.tabs.get(tabId).catch(() => null);
   if (!tab || !/^(https?|data):/i.test(tab.url) || CifPolicy.check(tab.url, denyList)) return null;
   if (attentionUrl.get(tabId) === tab.url) return null;
   if ((await blockedFrames(tabId)).out.size) return null;
-  return tab;
+  const kind = await agent({ sid: rec.sid, s: rec.s }, tabId, 'attention').catch(() => 'unknown');
+  return kind ? null : tab;
 }
 
 // Checked before and after the capture; a commit in between (e.g. a redirect to a blocked site that
 // is about to be left) discards the frame.
-async function grab(tabId, hideOverlays) {
+async function grab(rec, tabId, hideOverlays) {
   const seq = commitSeq.get(tabId);
-  const tab = await recordable(tabId);
+  const tab = await recordable(rec, tabId);
   if (!tab) return null;
   if (hideOverlays) await overlays(tabId, true);
   let url;
   try { url = await browser.tabs.captureTab(tabId, { format: 'jpeg', quality: 75, scale: Math.min(1, REC_WIDTH / tab.width) }); }
   catch { return null; }
   finally { if (hideOverlays) overlays(tabId, false); }
-  const after = await recordable(tabId);
+  const after = await recordable(rec, tabId);
   if (!after || after.url !== tab.url || commitSeq.get(tabId) !== seq) return null;
   return { blob: await dataUrlBlob(url), cssWidth: tab.width };
 }
@@ -70,7 +72,7 @@ async function recTick(rec) {
   if (paused.has(rec.sid) || (!rec.s.busy && Date.now() - (rec.s.lastEnd ?? 0) > REC_IDLE_MS)) return;
   v.busy = true;
   try {
-    const f = await grab(rec.tabId, false);
+    const f = await grab(rec, rec.tabId, false);
     if (!f || !rec.recording) return;
     const bmp = await createImageBitmap(f.blob);
     if (!rec.recording) return; // stopped while decoding: never start a recorder after stop
@@ -107,8 +109,8 @@ async function recFrame(s, tabId, { data = null, cssWidth = 0, action = null } =
   if (rec.frames.length >= REC_MAX_FRAMES) return;
   let f = null;
   // The model's own screenshot passed the capture checks (before and after) already.
-  if (data && await recordable(tabId)) f = { blob: await dataUrlBlob(`data:image/jpeg;base64,${data}`), cssWidth };
-  else if (!data) f = await grab(tabId, true);
+  if (data && await recordable(rec, tabId)) f = { blob: await dataUrlBlob(`data:image/jpeg;base64,${data}`), cssWidth };
+  else if (!data) f = await grab(rec, tabId, true);
   if (f && rec.recording && rec.frames.length < REC_MAX_FRAMES) rec.frames.push({ ...f, t: Date.now(), action });
 }
 

@@ -124,10 +124,6 @@ export function createServer(client = new BrowserClient()) {
     if (['list_connected_browsers', 'select_browser', 'switch_browser'].includes(name)) {
       try { await ensureBrowser(); return await browsers(name, input); } catch (e) { return fail(e.message); }
     }
-    // Host-supplied fields: whatever the model sent under these names is replaced.
-    const { _files, _shortcuts, ...clean } = input;
-    input = clean;
-    if (name === 'shortcuts_list' || name === 'shortcuts_execute') input = { ...input, _shortcuts: listShortcuts() };
     const js = (i) => (typeof i?.text === 'string' ? { ...i, text: replCode(i.text) } : i);
     if (name === 'javascript_tool') input = js(input);
     if (name === 'browser_batch' && Array.isArray(input.actions)) {
@@ -135,8 +131,18 @@ export function createServer(client = new BrowserClient()) {
     }
     try {
       await ensureBrowser();
-      if (name === 'file_upload') input = { ...input, paths: undefined, _files: await stashFiles(client, readUploads(input.paths)) };
-      const result = await client.request('tool', { name, input }, timeoutFor(name, input));
+      // Data only this host may supply (file bytes, the user's saved shortcuts) travels in `host`, never in
+      // the model's input, also for browser_batch items: the extension reads nothing host-like from input.
+      const host = {};
+      const items = name === 'browser_batch' && Array.isArray(input.actions) ? input.actions : [{ name, input }];
+      if (items.some((a) => a?.name === 'shortcuts_list' || a?.name === 'shortcuts_execute')) host.shortcuts = listShortcuts();
+      for (const [i, a] of items.entries()) {
+        if (a?.name !== 'file_upload') continue;
+        const files = await stashFiles(client, readUploads(a.input?.paths));
+        if (name === 'browser_batch') (host.items ??= {})[i] = { files };
+        else host.files = files;
+      }
+      const result = await client.request('tool', { name, input, host }, timeoutFor(name, input));
       if (Array.isArray(result?.content)) {
         for (const f of saveImages(result.content)) result.content.push({ type: 'text', text: `Saved to ${f}` });
       }
