@@ -66,13 +66,13 @@ const imageBlock = (data, save) => ({ type: 'image', mimeType: 'image/jpeg', dat
 // ---------- native host link ----------
 
 async function init() {
-  const s = await browser.storage.local.get(['profileId', 'label', 'denyList', 'audit', 'hold', 'groups']);
+  const s = await browser.storage.local.get(['profileId', 'label', 'denyList', 'denyListRev', 'audit', 'hold', 'groups']);
   hold = HOLD_ERRORS[s.hold] ? s.hold : null;
   updateBadge(); // a hold kept from before the restart shows at once
   profile = { profileId: s.profileId || crypto.randomUUID(), label: s.label || 'Firefox' };
-  denyList = s.denyList ?? CifPolicy.STARTER_DENY_LIST;
+  denyList = s.denyList ? CifPolicy.upgrade(s.denyList, s.denyListRev) : CifPolicy.STARTER_DENY_LIST;
   audit.push(...(s.audit ?? []));
-  await browser.storage.local.set({ ...profile, denyList });
+  await browser.storage.local.set({ ...profile, denyList, denyListRev: CifPolicy.DENY_LIST_REV });
   // Sessions do not outlive a restart, but Firefox restores tab groups: groups Claude made before go back to
   // the user as ordinary tabs (a group the user named "Claude" is left alone).
   // Groups restored later (session restore can run after this) are caught by tabs.onUpdated.
@@ -455,6 +455,17 @@ function dropEarlyHooks(tabId) {
 }
 
 const dropOnEnd = (d) => { if (d.tabId >= 0) dropEarlyHooks(d.tabId); };
+
+// Firefox shows JSON documents in its built-in viewer, a privileged page no extension can read. In session
+// tabs they arrive as plain text instead, which Firefox shows raw like Chrome does.
+const JSON_TYPE = /^\s*(application|text)\/([\w.-]+\+)?(x-)?json\s*(;|$)/i;
+function onTopHeaders(d) {
+  if (d.tabId < 0 || !sessionOfTab(d.tabId)[1]) return {};
+  const h = d.responseHeaders?.find((x) => x.name.toLowerCase() === 'content-type');
+  if (!h || !JSON_TYPE.test(h.value ?? '')) return {};
+  h.value = h.value.replace(/^[^;]*/, 'text/plain');
+  return { responseHeaders: d.responseHeaders };
+}
 
 // Another tab committed a page while a registration was live: close any dialog window it opened there.
 browser.webNavigation.onCommitted.addListener(({ tabId, frameId, url }) => {
@@ -921,7 +932,7 @@ async function dropFiles(ctx, tab, p, files) {
     target: { tabId: tab.id, frameIds: [p.frameId] }, world: 'MAIN', args: [p.x, p.y, files, href],
     func: (x, y, files, href) => {
       if (location.href !== href) return 'The page changed before the drop.';
-      const el = document.elementFromPoint(x, y);
+      const el = document.elementsFromPoint(x, y).find((e) => !e.closest('[data-cif-ignore]'));
       if (!el) return `No element at (${Math.round(x)}, ${Math.round(y)}).`;
       const dt = new DataTransfer();
       for (const f of files) dt.items.add(new File([Uint8Array.from(atob(f.b64), (c) => c.charCodeAt(0))], f.name, { type: f.type }));
@@ -1154,6 +1165,7 @@ function syncNetwork() {
     wr.onBeforeRequest.addListener(onTopRequest, { urls: ['<all_urls>'], types: ['main_frame'] }, ['blocking']);
     wr.onBeforeRedirect.addListener(dropOnEnd, { urls: ['<all_urls>'], types: ['main_frame'] });
     wr.onErrorOccurred.addListener(dropOnEnd, { urls: ['<all_urls>'], types: ['main_frame'] });
+    wr.onHeadersReceived.addListener(onTopHeaders, { urls: ['<all_urls>'], types: ['main_frame'] }, ['blocking', 'responseHeaders']);
     wr.onSendHeaders.addListener(onNetHeaders, NET_FILTER, ['requestHeaders']);
     wr.onHeadersReceived.addListener(onNetResponse, NET_FILTER, ['responseHeaders']);
     wr.onBeforeRedirect.addListener(onNetRedirect, NET_FILTER);
@@ -1161,7 +1173,7 @@ function syncNetwork() {
     wr.onErrorOccurred.addListener(onNetError, NET_FILTER);
   } else {
     for (const tabId of [...earlyHooks.keys()]) dropEarlyHooks(tabId);
-    for (const [ev, fn] of [[wr.onBeforeRequest, onNetStart], [wr.onBeforeRequest, onTopRequest], [wr.onBeforeRedirect, dropOnEnd], [wr.onErrorOccurred, dropOnEnd], [wr.onSendHeaders, onNetHeaders], [wr.onHeadersReceived, onNetResponse],
+    for (const [ev, fn] of [[wr.onBeforeRequest, onNetStart], [wr.onBeforeRequest, onTopRequest], [wr.onBeforeRedirect, dropOnEnd], [wr.onErrorOccurred, dropOnEnd], [wr.onHeadersReceived, onTopHeaders], [wr.onSendHeaders, onNetHeaders], [wr.onHeadersReceived, onNetResponse],
       [wr.onBeforeRedirect, onNetRedirect], [wr.onCompleted, onNetDone], [wr.onErrorOccurred, onNetError]]) ev.removeListener(fn);
     network.clear();
     pendingReq.clear();
@@ -1206,6 +1218,7 @@ const TOOLS = {
     const history = url === 'back' || url === 'forward';
     const target = history ? null : normalizeUrl(url);
     let extra;
+    if (target?.startsWith('data:')) throw new Error('Firefox does not let extensions open data: URLs in a tab. Navigate to an http(s) page and build the content with javascript_tool instead.');
     if (target) { ctx.url = target; requireAllowed(target); }
     if (tabId == null) {
       if (history) throw new Error('tabId is required for url "back"/"forward".');

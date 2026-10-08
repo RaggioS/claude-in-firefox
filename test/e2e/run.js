@@ -119,6 +119,12 @@ try {
     assert.match(t, /Navigated to http:\/\/127\.0\.0\.1:8765\/plain/);
   });
 
+  await step('JSON documents are readable (raw text, not the JSON viewer)', async () => {
+    await mcp.call('navigate', { url: `${B}/data.json`, tabId });
+    assert.match(textOf(await mcp.call('get_page_text', { tabId })), /\{"items":\[1,2\]\}/);
+    await mcp.call('navigate', { url: `${B}/redirect`, tabId });
+  });
+
   await step('get_page_text uses the main element (Chrome format)', async () => {
     const t = textOf(await mcp.call('get_page_text', { tabId }));
     assert.match(t, /^Title: Plain fixture\nURL: http:\/\/127\.0\.0\.1:8765\/plain\nSource element: <main>\n---\n/);
@@ -210,6 +216,10 @@ try {
     assert.match(textOf(await mcp.call('computer', { action: 'left_click', ref: inner, tabId })), /^Clicked on element/);
     const after = textOf(await mcp.call('find', { tabId, query: 'inner clicked button' }));
     assert.match(after, /"inner clicked"/);
+    // The indicator sits in the top layer above the page: a click must still reach the link under it.
+    const jump = /link "Jump link" \[(ref_\d+)\]/.exec(tree)[1];
+    await mcp.call('computer', { action: 'left_click', ref: jump, tabId });
+    assert.equal(first(await mcp.call('javascript_tool', { action: 'javascript_exec', text: 'location.hash', tabId })), '#jumped');
   });
 
   await step('console and network logs', async () => {

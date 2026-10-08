@@ -28,6 +28,11 @@ test('uploads: only shared folders, never hidden or credential files', () => {
   fs.writeFileSync(path.join(tmp, 'notes.txt'), 'see\n-----BEGIN OPENSSH PRIVATE KEY-----\n');
   assert.throws(() => readUploads([path.join(tmp, 'notes.txt')], roots), /contains credentials/);
   assert.throws(() => readUploads(['a.pdf'], roots), /Not an absolute path/);
+  const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'cif-outside-'));
+  fs.writeFileSync(path.join(outside, 'private.txt'), 'x');
+  fs.linkSync(path.join(outside, 'private.txt'), path.join(tmp, 'shared.txt'));
+  assert.throws(() => readUploads([path.join(tmp, 'shared.txt')], roots), /several hard links/);
+  fs.rmSync(outside, { recursive: true, force: true });
   fs.writeFileSync(path.join(tmp, 'big.bin'), Buffer.alloc(11 * 1024 * 1024));
   assert.throws(() => readUploads([path.join(tmp, 'big.bin')], roots), /under 10 MB/);
 });

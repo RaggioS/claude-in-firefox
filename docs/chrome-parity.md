@@ -81,6 +81,8 @@ Chrome's own text always comes first; additions are appended so a model used to 
 | read_network_requests "none" note | `Network tracking starts when Claude starts working in the tab.` (deliberate: Firefox logs from session start) |
 | gif_creator `format: "webm"` | real-time video of the tab with the visible cursor |
 | tabs_context_mcp `createIfEmpty`, tabs_create_mcp | deliberate difference: the tab opens in the background of the user's current window, not in a new window; tabs the user never opened close when Claude Code ends the session |
+| JSON documents in session tabs | served as plain text, so Firefox shows the raw JSON like Chrome does (its built-in JSON viewer is a privileged page that no extension can read); the user's own tabs keep the viewer |
+| navigate to a `data:` URL | refused with an explanation: Firefox does not let extensions open `data:` URLs in a tab |
 | list_downloads | `Found N downloads:\n\n1. <path>\n   state: complete\n   size: N bytes\n   from: <url without query>` |
 
 gif_creator result texts (Chrome's exact wording not found in transcripts, ours):

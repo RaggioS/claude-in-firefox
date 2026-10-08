@@ -35,6 +35,15 @@ test('line framing drops the whole oversized line and keeps the stream', () => {
   assert.deepEqual(got, [{ ok: 1 }]);
 });
 
+test('policy: an upgrade adds new starter entries once, keeping the user\'s edits', () => {
+  const mine = ['example.org'];
+  const up = CifPolicy.upgrade(mine);
+  assert.ok(up.includes('example.org') && up.includes('coinbase.com') && up.includes('etoro.com'));
+  assert.ok(!up.includes('paypal.com'), 'entries the user removed before the revision stay removed');
+  assert.deepEqual([...CifPolicy.upgrade(mine, CifPolicy.DENY_LIST_REV)], mine);
+  assert.match(CifPolicy.check('https://www.coinbase.com/', CifPolicy.STARTER_DENY_LIST), /deny-list/);
+});
+
 test('policy: deny-list host-suffix match and internal pages', () => {
   const deny = ['paypal.com', '*.bank.example', 'https://acme.io/path'];
   assert.equal(CifPolicy.check('https://example.com/a', deny), null);

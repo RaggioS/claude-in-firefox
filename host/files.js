@@ -58,6 +58,8 @@ export function readUploads(paths, roots = uploadRoots()) {
     }
     const st = fs.statSync(file);
     if (!st.isFile()) throw new Error(`Not a file: ${p}`);
+    // A hard link in a shared folder can carry a private file from elsewhere; realpath cannot see it.
+    if (st.nlink > 1) throw new Error(`File not allowed: ${p}. Files with several hard links are refused.`);
     total += st.size;
     if (total > MAX_UPLOAD) throw new Error('The files of one call must stay under 10 MB in total.');
     const data = fs.readFileSync(file);

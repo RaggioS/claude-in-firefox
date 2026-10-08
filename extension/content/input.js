@@ -18,11 +18,14 @@ if (!globalThis.__cifInput) {
     return m;
   }
 
+  // Firefox hit-tests our top-layer indicator and cursor despite pointer-events: none, so skip them.
+  const hit = (root, x, y) => root.elementsFromPoint(x, y).find((e) => !e.closest('[data-cif-ignore]')) ?? null;
+
   // Element at a point, descending into open shadow roots.
   function at(x, y) {
-    let el = document.elementFromPoint(x, y);
+    let el = hit(document, x, y);
     while (el?.shadowRoot) {
-      const inner = el.shadowRoot.elementFromPoint(x, y);
+      const inner = hit(el.shadowRoot, x, y);
       if (!inner || inner === el) break;
       el = inner;
     }
@@ -70,7 +73,7 @@ if (!globalThis.__cifInput) {
     target.focus({ preventScroll: true });
     if (target.isContentEditable) {
       const pos = document.caretPositionFromPoint(x, y);
-      if (pos) { const r = document.createRange(); r.setStart(pos.offsetNode, pos.offset); r.collapse(true); getSelection().removeAllRanges(); getSelection().addRange(r); }
+      if (pos && target.contains(pos.offsetNode)) { const r = document.createRange(); r.setStart(pos.offsetNode, pos.offset); r.collapse(true); getSelection().removeAllRanges(); getSelection().addRange(r); }
     }
   }
 

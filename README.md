@@ -52,8 +52,9 @@ Claude Code ──stdio──▶ MCP server (one per session)
 
 ## Privacy and safety
 
-- Deny-list: by default, password managers, Google, Microsoft and Apple account pages, PayPal and major
-  Italian banks. You can edit it in the extension options. Claude cannot open, read, capture or record these
+- Deny-list: by default, password managers, Google, Microsoft and Apple account pages, PayPal, major
+  Italian banks, crypto exchanges and wallets, and brokers and trading platforms. You can edit it in the
+  extension options; entries added by a later version are added once to an existing list. Claude cannot open, read, capture or record these
   sites, including when they are embedded in another page.
 - Pages that need you are flagged: login forms, CAPTCHAs and payment forms. Claude is told to ask you, the
   window flashes and a notification is shown: click it to open Claude's tab. These pages are never recorded.
@@ -62,7 +63,7 @@ Claude Code ──stdio──▶ MCP server (one per session)
   values.
 - `file_upload` only reads files from the session's working folder, Claude's private temporary folder, the
   screenshots saved with `save_to_disk` or folders you list in `CIF_UPLOAD_DIRS`. It never reads hidden or
-  credential files, or files that contain private keys.
+  credential files, files that contain private keys, or files with several hard links.
 - There are no network listeners and no telemetry. Any process running as your user can reach the socket
   directory, the same as with Claude in Chrome's native host.
 
