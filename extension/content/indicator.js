@@ -10,6 +10,7 @@ if (globalThis.__cifIndicator?.alive()) {
     + 'margin:0!important;padding:0!important;border:0!important;background:transparent!important;overflow:visible!important;'
     + 'pointer-events:none!important;opacity:1!important;visibility:visible!important;z-index:2147483647!important';
   const host = document.createElement('div');
+  (globalThis.__cifOwn ??= new WeakSet()).add(host); // input.js skips these by reference, not by the attribute a page can set
   const root = host.attachShadow({ mode: 'closed' });
   // Constructed stylesheet: page CSP (style-src) does not apply to it, unlike an inline <style>.
   const sheet = new CSSStyleSheet();

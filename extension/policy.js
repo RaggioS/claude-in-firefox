@@ -6,6 +6,22 @@ var CifPolicy = (() => {
     'accounts.google.com', 'myaccount.google.com', 'login.microsoftonline.com', 'account.microsoft.com', 'appleid.apple.com',
     'paypal.com', 'intesasanpaolo.com', 'unicredit.it', 'poste.it', 'fineco.it', 'bancobpm.it', 'mps.it', 'n26.com', 'revolut.com',
   ];
+  // Entries added in later versions, by deny-list revision: existing lists receive them once on upgrade.
+  // Revision 2: crypto exchanges and wallets, brokers and trading platforms (Chrome blocks these categories).
+  const ADDED = {
+    2: [
+      'coinbase.com', 'binance.com', 'kraken.com', 'crypto.com', 'bitpanda.com', 'bitstamp.net', 'kucoin.com', 'okx.com',
+      'bybit.com', 'gemini.com', 'bitfinex.com', 'youngplatform.com', 'blockchain.com', 'metamask.io', 'ledger.com',
+      'uniswap.org', 'opensea.io',
+      'etoro.com', 'degiro.com', 'degiro.it', 'interactivebrokers.com', 'ibkr.com', 'trading212.com', 'traderepublic.com',
+      'scalable.capital', 'directa.it', 'webank.it', 'xtb.com', 'plus500.com', 'ig.com', 'robinhood.com', 'schwab.com',
+      'fidelity.com', 'vanguard.com',
+    ],
+  };
+  const DENY_LIST_REV = 2;
+  STARTER_DENY_LIST.push(...Object.values(ADDED).flat());
+  // The stored list plus the entries of every revision newer than the one it was saved at.
+  const upgrade = (list, rev = 1) => [...new Set([...list, ...Object.entries(ADDED).filter(([r]) => Number(r) > rev).flatMap(([, e]) => e)])];
   // Browser-internal hosts Firefox protects anyway; refuse early with a clear message.
   const ALWAYS_BLOCKED_HOSTS = ['addons.mozilla.org', 'accounts.firefox.com'];
   const ALLOWED_SCHEMES = ['http:', 'https:', 'data:'];
@@ -30,5 +46,5 @@ var CifPolicy = (() => {
     return hit ? `${host} is on the deny-list (${hit}). Ask the user to do this step themselves.` : null;
   }
 
-  return { STARTER_DENY_LIST, check, normalize };
+  return { STARTER_DENY_LIST, DENY_LIST_REV, upgrade, check, normalize };
 })();

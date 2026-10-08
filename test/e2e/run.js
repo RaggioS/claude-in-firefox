@@ -1,7 +1,7 @@
 // End-to-end: temporary Firefox profile (web-ext) + extension + native host + MCP server over stdio.
-// Runs with a temporary CIF_DIR (sockets, host wrapper, shortcuts), points the native host manifest at this
-// checkout for the run and puts the user's manifest back afterwards. Closes Firefox when done.
-import { spawn } from 'node:child_process';
+// Runs with a temporary CIF_DIR (sockets, host wrapper, shortcuts), points the native host manifest (on Windows
+// also its registry entry) at this checkout for the run and puts the user's setup back afterwards. Closes Firefox when done.
+import { spawn, execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -9,10 +9,11 @@ import { fileURLToPath } from 'node:url';
 import assert from 'node:assert/strict';
 import { startFixtures } from './fixtures.js';
 
-// /tmp, not os.tmpdir(): socket paths must stay under the 104-byte limit of macOS.
-const cifDir = fs.mkdtempSync('/tmp/cif-e2e-');
+const win = process.platform === 'win32';
+// /tmp, not os.tmpdir(): socket paths must stay under the 104-byte limit of macOS. Windows uses a pipe.
+const cifDir = fs.mkdtempSync(win ? path.join(os.tmpdir(), 'cif-e2e-') : '/tmp/cif-e2e-');
 process.env.CIF_DIR = cifDir;
-const { ensureNativeManifest, manifestDir } = await import('../../host/install.js');
+const { ensureNativeManifest, manifestDir, findFirefox, saveRegistration, restoreRegistration } = await import('../../host/install.js');
 const { listProfiles } = await import('../../host/paths.js');
 const { SHORTCUTS_DIR } = await import('../../host/shortcuts.js');
 const manifestFile = path.join(manifestDir(), 'claude_in_firefox.json');
@@ -22,6 +23,8 @@ try { userManifest = fs.readFileSync(manifestFile, 'utf8'); } catch {}
 const root = fileURLToPath(new URL('../..', import.meta.url));
 const B = 'http://127.0.0.1:8765';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+// Tool texts show paths from the home folder on (~/x, ~\\x on Windows).
+const home = (p) => p.replace(/^~(?=[\\/])/, os.homedir());
 const results = [];
 
 function mcpClient() {
@@ -60,6 +63,8 @@ async function step(name, fn) {
   catch (e) { results.push(['FAIL', name, e.message.replace(/\s+/g, ' ').slice(0, 400)]); }
 }
 
+const firefox = process.env.FIREFOX ?? findFirefox();
+if (!firefox) throw new Error('Firefox not found: set FIREFOX to the path of firefox.exe / the firefox binary.');
 const fixtures = await startFixtures();
 ensureNativeManifest();
 // Plain-http traffic to other hosts goes through the fixture server, which plays www.paypal.com (on the deny-list).
@@ -74,13 +79,18 @@ const prefs = [`browser.download.dir=${downloadDir}`, 'browser.download.folderLi
   'dom.disable_window_flip=false',
   // The fresh test profile would stop at Firefox's first-run terms screen and wait for a click.
   'termsofuse.bypassNotification=true', 'datareporting.policy.dataSubmissionPolicyBypassNotification=true'].flatMap((p) => ['--pref', p]);
-const webExt = spawn(`${root}node_modules/.bin/web-ext`, ['run', '--source-dir', `${root}extension`, '--no-reload', '--no-input', ...prefs,
-  '--firefox', process.env.FIREFOX ?? '/Applications/Firefox.app/Contents/MacOS/firefox'], {
+// Node runs web-ext directly: .bin/web-ext is a shell script (a .cmd shim on Windows).
+const webExt = spawn(process.execPath, [path.join(root, 'node_modules/web-ext/bin/web-ext.js'), 'run', '--source-dir', `${root}extension`, '--no-reload', '--no-input', ...prefs,
+  '--firefox', firefox], {
   // The temporary profile goes under cifDir: some launchers (sandboxed shells) cannot let Firefox read the
   // per-user temporary folder, and Firefox then stops at "Profile missing".
-  stdio: 'ignore', env: { ...process.env, TMPDIR: cifDir },
+  stdio: 'ignore', env: { ...process.env, ...(win ? { TEMP: cifDir, TMP: cifDir } : { TMPDIR: cifDir }) },
 });
 
+// On Windows Firefox finds the manifest through the registry, which the run points at its own manifest. The
+// user's key is saved with reg export (UTF-16 file, never round-tripped through text) and imported back.
+const regBackup = path.join(os.tmpdir(), `cif-e2e-registry-${process.pid}.reg`);
+const hadRegistration = win && saveRegistration(regBackup);
 try {
   for (let i = 0; i < 120 && !listProfiles().length; i++) await sleep(250);
   assert.ok(listProfiles().length, 'extension connected to the native host');
@@ -117,6 +127,14 @@ try {
   await step('navigate (with redirect)', async () => {
     const t = textOf(await mcp.call('navigate', { url: `${B}/redirect`, tabId }));
     assert.match(t, /Navigated to http:\/\/127\.0\.0\.1:8765\/plain/);
+  });
+
+  await step('JSON documents are readable (raw text, not the JSON viewer)', async () => {
+    await mcp.call('navigate', { url: `${B}/data.json`, tabId });
+    assert.match(textOf(await mcp.call('get_page_text', { tabId })), /\{"items":\[1,2\]\}/);
+    await mcp.call('navigate', { url: `${B}/data-utf8.json`, tabId });
+    assert.match(textOf(await mcp.call('get_page_text', { tabId })), /\{"city":"città","note":"naïve café"\}/, 'JSON without a charset is read as UTF-8');
+    await mcp.call('navigate', { url: `${B}/redirect`, tabId });
   });
 
   await step('get_page_text uses the main element (Chrome format)', async () => {
@@ -210,6 +228,10 @@ try {
     assert.match(textOf(await mcp.call('computer', { action: 'left_click', ref: inner, tabId })), /^Clicked on element/);
     const after = textOf(await mcp.call('find', { tabId, query: 'inner clicked button' }));
     assert.match(after, /"inner clicked"/);
+    // The indicator sits in the top layer above the page: a click must still reach the link under it.
+    const jump = /link "Jump link" \[(ref_\d+)\]/.exec(tree)[1];
+    await mcp.call('computer', { action: 'left_click', ref: jump, tabId });
+    assert.equal(first(await mcp.call('javascript_tool', { action: 'javascript_exec', text: 'location.hash', tabId })), '#jumped');
   });
 
   await step('console and network logs', async () => {
@@ -335,7 +357,7 @@ try {
     const ex = textOf(await mcp.call('gif_creator', { action: 'export', download: true, filename: 'flow', tabId }));
     const m = /^Exported flow\.gif \(3 frames, \d+x\d+, \d+ KB\) and downloaded it to (.+\.gif)/m.exec(ex);
     assert.ok(m, ex);
-    assert.equal(fs.readFileSync(m[1]).subarray(0, 6).toString(), 'GIF89a');
+    assert.equal(fs.readFileSync(home(m[1])).subarray(0, 6).toString(), 'GIF89a');
     assert.match(textOf(await mcp.call('list_downloads', {})), /flow\.gif\n   state: complete/);
   });
 
@@ -346,7 +368,7 @@ try {
     const ex = textOf(await mcp.call('gif_creator', { action: 'export', download: true, filename: 'flow', tabId }));
     const m = /^Exported flow\.webm \(WebM video, \d+ KB\) and downloaded it to (.+\.webm)/m.exec(ex);
     assert.ok(m, ex);
-    assert.deepEqual([...fs.readFileSync(m[1]).subarray(0, 4)], [0x1a, 0x45, 0xdf, 0xa3]);
+    assert.deepEqual([...fs.readFileSync(home(m[1])).subarray(0, 4)], [0x1a, 0x45, 0xdf, 0xa3]);
   });
 
   await step('downloads started by the page are listed', async () => {
@@ -365,9 +387,10 @@ try {
     const ok = textOf(await mcp.call('file_upload', { paths: [big], ref: input, tabId }));
     assert.match(ok, /^Uploaded 1 file\(s\) to file input: notes\.txt \(900 KB total\)/);
     assert.equal(first(await mcp.call('javascript_tool', { action: 'javascript_exec', text: "document.getElementById('out').textContent", tabId })), `notes.txt:text/plain:${900 * 1024}`);
-    const outside = await mcp.call('file_upload', { paths: ['/etc/hosts'], ref: input, tabId });
+    const system = win ? process.env.ComSpec : '/etc/hosts'; // a file that always exists, outside the shared folders
+    const outside = await mcp.call('file_upload', { paths: [system], ref: input, tabId });
     assert.ok(outside.isError);
-    assert.match(textOf(outside), /File not allowed: \/etc\/hosts/);
+    assert.ok(textOf(outside).startsWith(`File not allowed: ${system}`), textOf(outside));
     const env = path.join(downloadDir, '.env');
     fs.writeFileSync(env, 'SECRET=1');
     assert.match(textOf(await mcp.call('file_upload', { paths: [env], ref: input, tabId })), /File not allowed/);
@@ -481,7 +504,14 @@ try {
     const t = Number(/tabId (\d+)/.exec(textOf(await other.call('tabs_context_mcp', { createIfEmpty: true })))[1]);
     await other.call('navigate', { url: `${B}/actions`, tabId: t });
     const ref = /button "Sign in later" \[(ref_\d+)\]/.exec(textOf(await other.call('read_page', { tabId: t, filter: 'interactive' })))[1];
-    assert.match(textOf(await other.call('computer', { action: 'left_click', ref, tabId: t })), /this page shows a login form/);
+    // Background tabs delay the page's 300 ms timer to 1 s or more: the redirect may land after the click
+    // returned. Then the session's next result carries the note.
+    let flagged = textOf(await other.call('computer', { action: 'left_click', ref, tabId: t }));
+    for (let i = 0; i < 20 && !/this page shows a login form/.test(flagged); i++) {
+      await sleep(250);
+      flagged = textOf(await other.call('tabs_context_mcp', {}));
+    }
+    assert.match(flagged, /this page shows a login form/);
     const r = Number(/Tab ID: (\d+)/.exec(textOf(await other.call('tabs_create_mcp')))[1]);
     await other.call('navigate', { url: `${B}/bye`, tabId: r });
     assert.match(textOf(await other.call('resize_window', { tabId: r, width: 800, height: 600 })), /moved to a window of its own/);
@@ -494,13 +524,26 @@ try {
 
   mcp.proc.kill();
 } finally {
-  webExt.kill('SIGINT');
-  fixtures.close();
-  await sleep(1000);
-  fs.rmSync(downloadDir, { recursive: true, force: true });
-  fs.rmSync(cifDir, { recursive: true, force: true });
+  if (win) {
+    // Firefox's launcher hands off to a process outside web-ext's tree: stop exactly the Firefox processes that
+    // use this run's profile (it lives under cifDir, whose random name may appear in 8.3 or long form), never the
+    // user's own Firefox.
+    try { execFileSync('taskkill', ['/PID', String(webExt.pid), '/T', '/F'], { stdio: 'ignore' }); } catch {}
+    const ps = `Get-CimInstance Win32_Process -Filter "Name='firefox.exe'" | Where-Object { $_.CommandLine -like '*${path.basename(cifDir)}*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }`;
+    try { execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps], { stdio: 'ignore' }); } catch {}
+  } else webExt.kill('SIGINT');
+  // The user's registration next: the steps above never throw, so this always runs.
+  if (win) {
+    try { restoreRegistration(hadRegistration ? regBackup : null); } finally { fs.rmSync(regBackup, { force: true }); }
+  }
   if (userManifest == null) fs.rmSync(manifestFile, { force: true });
   else fs.writeFileSync(manifestFile, userManifest);
+  fixtures.close();
+  await sleep(1000);
+  for (const dir of [downloadDir, cifDir]) {
+    try { fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 500 }); }
+    catch (e) { console.error(`Could not remove ${dir}: ${e.code}`); }
+  }
 }
 
 for (const r of results) console.log(r.join('  '));

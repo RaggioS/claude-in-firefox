@@ -73,7 +73,7 @@ Chrome's own text always comes first; additions are appended so a model used to 
 | Where | Addition |
 |---|---|
 | click, hover, type, key, drag, form_input | after settling (page fetch/XHR, webRequest, navigation, quiet DOM; capped at 3 s): `\n\nThe page navigated to URL`, `\n\nThe page opened a confirm dialog: "msg". It was dismissed (Cancel). To accept it, repeat the action with dialog: "accept" (plus dialog_text for a prompt).`, `\n\nNew on the page:\n<read_page lines, max 15>\n(+N more: use read_page)` |
-| any action or navigate | `\n\nNote: this page shows a login form / CAPTCHA / payment form. If it needs the user's own credentials, a CAPTCHA or a payment, ask the user to complete this step in Firefox (the tab is in the orange Claude tab group, and the notification opens it), then continue.` (once per tab, page and kind; the window flashes and a notification is shown, a click on it opens the tab) |
+| any action or navigate | `\n\nNote: this page shows a login form / CAPTCHA / payment form. If it needs the user's own credentials, a CAPTCHA or a payment, ask the user to complete this step in Firefox (the tab is in the orange Claude tab group, and the notification opens it), then continue.` (once per tab, page and kind; the window flashes and a notification is shown, a click on it opens the tab). A page that loads after the action returned, such as a redirect from a timer, is reported in the session's next result as `Tab N loaded a new page meanwhile. Note: ...` |
 | click on a native select or file input, scroll at an edge | short note appended to Chrome's text, e.g. `(already at the edge: nothing moved)` |
 | computer `dialog`, `dialog_text` | how a dialog opened by this action is answered (default dismiss) |
 | computer `copy_to_clipboard` | ` Copied to the clipboard as PNG.` appended |
@@ -81,6 +81,8 @@ Chrome's own text always comes first; additions are appended so a model used to 
 | read_network_requests "none" note | `Network tracking starts when Claude starts working in the tab.` (deliberate: Firefox logs from session start) |
 | gif_creator `format: "webm"` | real-time video of the tab with the visible cursor |
 | tabs_context_mcp `createIfEmpty`, tabs_create_mcp | deliberate difference: the tab opens in the background of the user's current window, not in a new window; tabs the user never opened close when Claude Code ends the session |
+| JSON documents in session tabs | served as plain text, so Firefox shows the raw JSON like Chrome does (its built-in JSON viewer is a privileged page that no extension can read); the user's own tabs keep the viewer |
+| navigate to a `data:` URL | refused with an explanation: Firefox does not let extensions open `data:` URLs in a tab |
 | list_downloads | `Found N downloads:\n\n1. <path>\n   state: complete\n   size: N bytes\n   from: <url without query>` |
 
 gif_creator result texts (Chrome's exact wording not found in transcripts, ours):

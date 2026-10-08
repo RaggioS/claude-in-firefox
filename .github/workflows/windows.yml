@@ -1,0 +1,40 @@
+# Windows checks. Billed minutes are a hard budget: pull requests run only the unit tests (no install step,
+# the runner image already has Node), and only when the host, the tests or this file change. The end-to-end
+# run (real Firefox, ~10 minutes of runner time) starts only by hand: Actions > Windows > Run workflow.
+name: Windows
+
+on:
+  pull_request:
+    paths:
+      - 'host/**'
+      - 'extension/**'
+      - 'test/**'
+      - 'package.json'
+      - '.github/workflows/windows.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  unit:
+    if: github.event_name == 'pull_request'
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - run: node --test test/unit/*.test.js
+        shell: bash # bash expands the glob; PowerShell would hand it to node unexpanded
+
+  e2e:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - run: npm ci
+      - run: npm run e2e

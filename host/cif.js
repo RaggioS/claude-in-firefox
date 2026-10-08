@@ -2,8 +2,8 @@
 // Entry point. `mcp` is started by Claude Code, `native-host` by Firefox.
 import { runMcp } from './mcp.js';
 import { runNativeHost } from './native-host.js';
-import { ensureNativeManifest, uninstall, firefoxRunning, packagedXpi } from './install.js';
-import { listProfiles } from './paths.js';
+import { ensureNativeManifest, uninstall, firefoxRunning, packagedXpi, isRegistered } from './install.js';
+import { listProfiles, IS_WIN } from './paths.js';
 
 const cmd = process.argv[2];
 
@@ -22,6 +22,7 @@ switch (cmd) {
     const profiles = listProfiles();
     console.log(`node:       ${process.version}`);
     console.log(`manifest:   ${r.manifest}`);
+    if (IS_WIN) console.log(`registry:   ${isRegistered(r.manifest) ? 'ok' : 'missing or points to another install (run: cif install)'}`);
     console.log(`firefox:    ${firefoxRunning() ? 'running' : 'not running'}`);
     const xpi = packagedXpi();
     console.log(`package:    ${xpi ? `${xpi.version} (${xpi.file})` : 'missing: no signed extension in dist/ (npm run sign)'}`);

@@ -66,13 +66,13 @@ const imageBlock = (data, save) => ({ type: 'image', mimeType: 'image/jpeg', dat
 // ---------- native host link ----------
 
 async function init() {
-  const s = await browser.storage.local.get(['profileId', 'label', 'denyList', 'audit', 'hold', 'groups']);
+  const s = await browser.storage.local.get(['profileId', 'label', 'denyList', 'denyListRev', 'audit', 'hold', 'groups']);
   hold = HOLD_ERRORS[s.hold] ? s.hold : null;
   updateBadge(); // a hold kept from before the restart shows at once
   profile = { profileId: s.profileId || crypto.randomUUID(), label: s.label || 'Firefox' };
-  denyList = s.denyList ?? CifPolicy.STARTER_DENY_LIST;
+  denyList = s.denyList ? CifPolicy.upgrade(s.denyList, s.denyListRev) : CifPolicy.STARTER_DENY_LIST;
   audit.push(...(s.audit ?? []));
-  await browser.storage.local.set({ ...profile, denyList });
+  await browser.storage.local.set({ ...profile, denyList, denyListRev: CifPolicy.DENY_LIST_REV });
   // Sessions do not outlive a restart, but Firefox restores tab groups: groups Claude made before go back to
   // the user as ordinary tabs (a group the user named "Claude" is left alone).
   // Groups restored later (session restore can run after this) are caught by tabs.onUpdated.
@@ -456,6 +456,18 @@ function dropEarlyHooks(tabId) {
 
 const dropOnEnd = (d) => { if (d.tabId >= 0) dropEarlyHooks(d.tabId); };
 
+// Firefox shows JSON documents in its built-in viewer, a privileged page no extension can read. In session
+// tabs they arrive as plain text instead, which Firefox shows raw like Chrome does.
+const JSON_TYPE = /^\s*(application|text)\/([\w.-]+\+)?(x-)?json\s*(;|$)/i;
+function onTopHeaders(d) {
+  if (d.tabId < 0 || !sessionOfTab(d.tabId)[1]) return {};
+  const h = d.responseHeaders?.find((x) => x.name.toLowerCase() === 'content-type');
+  if (!h || !JSON_TYPE.test(h.value ?? '')) return {};
+  // JSON is UTF-8 by definition (RFC 8259); as bare text/plain Firefox would decode it with its legacy fallback.
+  h.value = h.value.replace(/^[^;]*/, 'text/plain') + (/;\s*charset\s*=/i.test(h.value) ? '' : '; charset=utf-8');
+  return { responseHeaders: d.responseHeaders };
+}
+
 // Another tab committed a page while a registration was live: close any dialog window it opened there.
 browser.webNavigation.onCommitted.addListener(({ tabId, frameId, url }) => {
   if (frameId !== 0 || !earlyHooks.size || sessionOfTab(tabId)[1]) return;
@@ -466,8 +478,21 @@ browser.webNavigation.onCommitted.addListener(({ tabId, frameId, url }) => {
 
 // New document in a session tab: put the indicator back.
 browser.webNavigation.onCompleted.addListener(({ tabId, frameId, url }) => {
-  if (frameId === 0 && sessionOfTab(tabId)[1] && isWeb(url) && !CifPolicy.check(url, denyList)) showIndicator(tabId);
+  if (frameId !== 0 || !sessionOfTab(tabId)[1] || !isWeb(url) || CifPolicy.check(url, denyList)) return;
+  showIndicator(tabId);
+  if (!acting.has(tabId) && !navigating.has(tabId)) lateAttention(tabId);
 });
+
+// A page that needs the user can load after the action that caused it returned (a redirect from a timer, a
+// slow login): the session's next tool result carries the note, so the model still asks the user.
+async function lateAttention(tabId) {
+  const [sid, s] = sessionOfTab(tabId);
+  try {
+    const kind = await agent({ sid, s }, tabId, 'attention');
+    const note = await attend(await browser.tabs.get(tabId), kind);
+    if (note) (s.pending ??= []).push(`Tab ${tabId} loaded a new page meanwhile.${note.replace(/^\n\n/, ' ')}`);
+  } catch {}
+}
 
 // Files a session tab downloads, for list_downloads: only right after Claude acted in that tab, and only
 // when the tab itself requested the file (its network log) or made it (blob:/data: of its page). The
@@ -663,24 +688,46 @@ function requireWeb(url) {
 
 // Frames that must not be read, captured or driven: on a denied site, or inside such a frame (an
 // about:blank/srcdoc/data: child of a denied frame shows that site's content). frameId -> reason.
+// Subframe navigations that have not committed yet: getAllFrames still lists the previous document, so a frame
+// that is loading a denied site already counts as showing it.
+const loadingFrames = new Map(); // tabId -> Map(frameId -> { url, parentFrameId })
+browser.webNavigation.onBeforeNavigate.addListener(({ tabId, frameId, parentFrameId, url }) => {
+  if (frameId <= 0 || !sessionOfTab(tabId)[1]) return;
+  if (!loadingFrames.has(tabId)) loadingFrames.set(tabId, new Map());
+  loadingFrames.get(tabId).set(frameId, { url, parentFrameId, t: Date.now() });
+});
+const frameSettled = ({ tabId, frameId }) => {
+  if (frameId === 0) loadingFrames.delete(tabId); // a new top document drops the old one's frames
+  else loadingFrames.get(tabId)?.delete(frameId);
+};
+browser.webNavigation.onCommitted.addListener(frameSettled);
+browser.webNavigation.onErrorOccurred.addListener(frameSettled);
+browser.tabs.onRemoved.addListener((tabId) => loadingFrames.delete(tabId));
+
+const frameReason = (url) => (/^(about:(blank|srcdoc)|data:)/i.test(url) ? null
+  : (deniedHost(url) ?? (/^(https?|data):/i.test(url) ? null : CifPolicy.check(url, denyList))));
+
 async function blockedFrames(tabId) {
   const frames = (await browser.webNavigation.getAllFrames({ tabId })) ?? [];
+  // A frame removed while loading never reports back: after a minute its entry no longer blocks.
+  const loading = new Map([...(loadingFrames.get(tabId) ?? [])].filter(([, l]) => Date.now() - l.t < 60000));
   const byId = new Map(frames.map((f) => [f.frameId, f]));
+  for (const [frameId, l] of loading) if (!byId.has(frameId)) byId.set(frameId, { frameId, ...l });
   const memo = new Map();
   const why = (id, hops = 0) => {
     if (memo.has(id)) return memo.get(id);
     const f = byId.get(id);
     let r = null;
     if (f && id !== 0) {
-      r = /^(about:(blank|srcdoc)|data:)/i.test(f.url) ? null : (deniedHost(f.url) ?? (/^(https?|data):/i.test(f.url) ? null : CifPolicy.check(f.url, denyList)));
+      r = frameReason(f.url) ?? (loading.has(id) ? frameReason(loading.get(id).url) : null);
       if (!r && hops < 20) r = why(f.parentFrameId, hops + 1);
     }
     memo.set(id, r);
     return r;
   };
   const out = new Map();
-  for (const f of frames) { const r = why(f.frameId); if (r) out.set(f.frameId, r); }
-  return { out, parent: new Map(frames.map((f) => [f.frameId, f.parentFrameId])) };
+  for (const id of byId.keys()) { const r = why(id); if (r) out.set(id, r); }
+  return { out, parent: new Map([...byId.values()].map((f) => [f.frameId, f.parentFrameId])) };
 }
 
 // Runs an op of content/agent.js (plus the given modules) in one frame. The agent re-checks the deny-list
@@ -921,7 +968,16 @@ async function dropFiles(ctx, tab, p, files) {
     target: { tabId: tab.id, frameIds: [p.frameId] }, world: 'MAIN', args: [p.x, p.y, files, href],
     func: (x, y, files, href) => {
       if (location.href !== href) return 'The page changed before the drop.';
-      const el = document.elementFromPoint(x, y);
+      // Our overlays are not a drop target: like a real hit test, skip what has pointer-events: none (they carry
+      // it !important). The page world cannot see the extension's own references, and a page-set attribute
+      // would let it hide elements from the drop. Open shadow roots are entered like input.js does.
+      const hit = (root) => root.elementsFromPoint(x, y).find((e) => getComputedStyle(e).pointerEvents !== 'none') ?? null;
+      let el = hit(document);
+      while (el?.shadowRoot) {
+        const inner = hit(el.shadowRoot);
+        if (!inner || inner === el) break;
+        el = inner;
+      }
       if (!el) return `No element at (${Math.round(x)}, ${Math.round(y)}).`;
       const dt = new DataTransfer();
       for (const f of files) dt.items.add(new File([Uint8Array.from(atob(f.b64), (c) => c.charCodeAt(0))], f.name, { type: f.type }));
@@ -1154,6 +1210,7 @@ function syncNetwork() {
     wr.onBeforeRequest.addListener(onTopRequest, { urls: ['<all_urls>'], types: ['main_frame'] }, ['blocking']);
     wr.onBeforeRedirect.addListener(dropOnEnd, { urls: ['<all_urls>'], types: ['main_frame'] });
     wr.onErrorOccurred.addListener(dropOnEnd, { urls: ['<all_urls>'], types: ['main_frame'] });
+    wr.onHeadersReceived.addListener(onTopHeaders, { urls: ['<all_urls>'], types: ['main_frame'] }, ['blocking', 'responseHeaders']);
     wr.onSendHeaders.addListener(onNetHeaders, NET_FILTER, ['requestHeaders']);
     wr.onHeadersReceived.addListener(onNetResponse, NET_FILTER, ['responseHeaders']);
     wr.onBeforeRedirect.addListener(onNetRedirect, NET_FILTER);
@@ -1161,7 +1218,7 @@ function syncNetwork() {
     wr.onErrorOccurred.addListener(onNetError, NET_FILTER);
   } else {
     for (const tabId of [...earlyHooks.keys()]) dropEarlyHooks(tabId);
-    for (const [ev, fn] of [[wr.onBeforeRequest, onNetStart], [wr.onBeforeRequest, onTopRequest], [wr.onBeforeRedirect, dropOnEnd], [wr.onErrorOccurred, dropOnEnd], [wr.onSendHeaders, onNetHeaders], [wr.onHeadersReceived, onNetResponse],
+    for (const [ev, fn] of [[wr.onBeforeRequest, onNetStart], [wr.onBeforeRequest, onTopRequest], [wr.onBeforeRedirect, dropOnEnd], [wr.onErrorOccurred, dropOnEnd], [wr.onHeadersReceived, onTopHeaders], [wr.onSendHeaders, onNetHeaders], [wr.onHeadersReceived, onNetResponse],
       [wr.onBeforeRedirect, onNetRedirect], [wr.onCompleted, onNetDone], [wr.onErrorOccurred, onNetError]]) ev.removeListener(fn);
     network.clear();
     pendingReq.clear();
@@ -1206,6 +1263,7 @@ const TOOLS = {
     const history = url === 'back' || url === 'forward';
     const target = history ? null : normalizeUrl(url);
     let extra;
+    if (/^data:/i.test(target ?? '')) throw new Error('Firefox does not let extensions open data: URLs in a tab. Navigate to an http(s) page and build the content with javascript_tool instead.');
     if (target) { ctx.url = target; requireAllowed(target); }
     if (tabId == null) {
       if (history) throw new Error('tabId is required for url "back"/"forward".');
@@ -1638,12 +1696,14 @@ async function runTool(ctx, name, input, host = {}) {
     // Files of a call that failed (or of batch items after a failing one) are never taken: drop them.
     dropStash(sid, [host.files, ...Object.values(host.items ?? {}).map((i) => i?.files)]);
   }
-  if (r.content) return r;
+  const late = ctx.s.pending?.splice(0).map(textBlock) ?? [];
+  if (r.content) return { ...r, content: [...r.content, ...late] };
   const content = [textBlock(r.text)];
   if (r.context !== 'none') content.push(textBlock(await tabContext(ctx.s, r.context === 'executed' ? ctx.tabId : null)));
   for (const data of r.images ?? []) content.push(imageBlock(data, input.save_to_disk));
   if (r.nudge) content.push(textBlock(NUDGE));
   for (const t of r.extra ?? []) content.push(textBlock(t));
+  content.push(...late);
   return { content };
 }
 

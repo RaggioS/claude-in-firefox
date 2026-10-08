@@ -26,12 +26,14 @@ setInterval(() => { new Image().src = '/api/probe?d=' + encodeURIComponent(JSON.
 <label><input type="checkbox" name="terms"> Accept terms</label>
 <button type="submit">Create account</button></form>
 <button id="log" onclick="console.error('fixture-error ' + 7); fetch('/api/ping?x=1')">Log and fetch</button>
-<p id="out"></p><iframe id="child" title="Child frame" src="http://localhost:8765/child" width="400" height="150"></iframe></main>`)],
+<p id="out"></p><a href="#jumped">Jump link</a><iframe id="child" title="Child frame" src="http://localhost:8765/child" width="400" height="150"></iframe></main>`)],
   // Tells the fixture server when its tab goes away.
   '/bye': [{}, page('Bye fixture', `<h1>Bye</h1><script>addEventListener('pagehide', () => navigator.sendBeacon('/api/bye'));</script>`)],
   '/bye-login': [{}, page('Bye login fixture', `<form><label>Password <input type="password"></label></form><script>addEventListener('pagehide', () => navigator.sendBeacon('/api/bye'));</script>`)],
   '/opener': [{}, page('Opener fixture', '<a id="pop" href="/plain" target="_blank" style="display:block;padding:40px">Open in a new tab</a>')],
   '/child': [{}, page('Child', '<button id="inner" onclick="this.textContent=\'inner clicked\'">Inner button</button>')],
+  '/data.json': [{ 'Content-Type': 'application/json; charset=utf-8' }, '{"items":[1,2]}'],
+  '/data-utf8.json': [{ 'Content-Type': 'application/json' }, '{"city":"città","note":"naïve café"}'], // no charset: UTF-8 by definition
   '/api/ping?x=1': [{ 'Content-Type': 'application/json' }, '{"ok":true}'],
   '/api/ping': [{ 'Content-Type': 'application/json', 'Set-Cookie': 'sid=secret-cookie' }, '{"ok":true}'],
   '/redir-deny': [{ Location: 'http://www.paypal.com/pixel?step=2' }, '', 302],
