@@ -11,8 +11,10 @@ You need Firefox 156 or later (the regular installer from mozilla.org, not the M
 later, and one of:
 
 - macOS: verified.
-- Windows 10 or later: supported, but verified only by the unit tests in CI (`.github/workflows/windows.yml`), not yet
-  on a real machine. Please report problems.
+- Windows 10 or later: beta. The unit tests and the end-to-end run pass in CI (`.github/workflows/windows.yml`,
+  real Firefox on windows-latest), but nobody has used it on a real machine yet. Known issue: a dialog that a
+  page opens while it loads can block `navigate` until it times out
+  ([#6](https://github.com/RaggioS/claude-in-firefox/issues/6)).
 - Linux: best effort, not tested.
 
 ```
