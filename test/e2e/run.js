@@ -301,6 +301,12 @@ try {
     // Page timers of a background tab run at most once a second: the report still waits for them.
     const later = /button "Load later" \[(ref_\d+)\]/.exec(tree)[1];
     assert.match(textOf(await mcp.call('computer', { action: 'left_click', ref: later, tabId })), /New on the page:\nbutton "Timer button"/);
+    // The timer wrappers exist only during an action, and a cleared timer does not hold the action.
+    assert.equal(first(await mcp.call('javascript_tool', { action: 'javascript_exec', text: 'setTimeout === window.nativeTimeout', tabId })), 'true');
+    const cancel = /button "Cancel later" \[(ref_\d+)\]/.exec(tree)[1];
+    const c0 = Date.now();
+    await mcp.call('computer', { action: 'left_click', ref: cancel, tabId });
+    assert.ok(Date.now() - c0 < 2500, `a cleared timer held the action for ${Date.now() - c0} ms`);
     const cursor = first(await mcp.call('javascript_tool', { action: 'javascript_exec', text: "document.querySelectorAll('[data-cif-ignore]').length", tabId }));
     assert.ok(Number(cursor) >= 2, 'indicator and cursor overlays are on the page');
   });
@@ -467,6 +473,23 @@ try {
   await step("resize_window never resizes the user's window", async () => {
     const t = textOf(await mcp.call('resize_window', { tabId, width: 900, height: 700 }));
     assert.match(t, new RegExp(`^Successfully resized window containing tab ${tabId} to 900x700 pixels. The tab was moved to a window of its own`));
+  });
+
+  await step('a resized tab is still closed at session end; late redirects to a login page are flagged', async () => {
+    const other = mcpClient();
+    await other.rpc('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'e2e4', version: '0' } });
+    const t = Number(/tabId (\d+)/.exec(textOf(await other.call('tabs_context_mcp', { createIfEmpty: true })))[1]);
+    await other.call('navigate', { url: `${B}/actions`, tabId: t });
+    const ref = /button "Sign in later" \[(ref_\d+)\]/.exec(textOf(await other.call('read_page', { tabId: t, filter: 'interactive' })))[1];
+    assert.match(textOf(await other.call('computer', { action: 'left_click', ref, tabId: t })), /this page shows a login form/);
+    const r = Number(/Tab ID: (\d+)/.exec(textOf(await other.call('tabs_create_mcp')))[1]);
+    await other.call('navigate', { url: `${B}/bye`, tabId: r });
+    assert.match(textOf(await other.call('resize_window', { tabId: r, width: 800, height: 600 })), /moved to a window of its own/);
+    const byesNow = async () => Number(await (await fetch(`${B}/api/byes`)).text());
+    const byes = await byesNow();
+    other.proc.kill();
+    for (let i = 0; i < 20 && await byesNow() === byes; i++) await sleep(250);
+    assert.equal(await byesNow(), byes + 1, 'the resized tab, never seen, closes with its window');
   });
 
   mcp.proc.kill();

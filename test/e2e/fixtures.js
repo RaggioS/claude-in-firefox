@@ -45,6 +45,9 @@ setInterval(() => { new Image().src = '/api/probe?d=' + encodeURIComponent(JSON.
 <button onclick="document.getElementById('out').textContent = 'name:' + prompt('Your name?')">Ask name</button>
 <button onclick="alert('Hello from alert')">Say hello</button>
 <button onclick="setTimeout(() => { const b = document.createElement('button'); b.textContent = 'Timer button'; document.querySelector('main').append(b); }, 300)">Load later</button>
+<button onclick="clearInterval(setTimeout(() => {}, 300))">Cancel later</button>
+<button onclick="setTimeout(() => { location.href = '/login'; }, 300)">Sign in later</button>
+<script>window.nativeTimeout = setTimeout;</script>
 <button onclick="fetch('/api/slow').then(() => { const b = document.createElement('button'); b.textContent = 'Loaded button'; const a = document.createElement('div'); a.setAttribute('role', 'alert'); a.textContent = 'Saved!'; document.querySelector('main').append(b, a); })">Load more</button>
 <a href="/file.txt" download>Download file</a> <a href="/login">Sign in</a>
 <p id="out"></p></main>`)],

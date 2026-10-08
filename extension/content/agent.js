@@ -95,6 +95,7 @@ if (!globalThis.__cifAgent) {
     // Before an action: how to answer a page dialog it may open, and start watching the DOM.
     before(accept, text) {
       globalThis.__cifHooks?.open(accept, text);
+      globalThis.__cifHooks?.hookTimers();
       watch.observer?.disconnect();
       watch.added = new Set();
       watch.t0 = Date.now();

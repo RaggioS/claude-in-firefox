@@ -43,6 +43,14 @@ if (globalThis.__cifIndicator?.alive()) {
     if (!host.isConnected) document.documentElement.append(host);
     try { if (!host.matches(':popover-open')) host.showPopover(); } catch {}
   };
+  // The user's own click or key press in this tab: they are using it, so it stays theirs at session end.
+  const onInput = (e) => {
+    if (!e.isTrusted) return;
+    for (const t of ['pointerdown', 'keydown']) window.removeEventListener(t, onInput, true);
+    browser.runtime.sendMessage({ type: 'seen' }).catch(() => {});
+  };
+  for (const t of ['pointerdown', 'keydown']) window.addEventListener(t, onInput, true);
+
   const observer = new MutationObserver(attach);
   observer.observe(document.documentElement, { childList: true });
   observer.observe(host, { attributes: true });
@@ -55,6 +63,11 @@ if (globalThis.__cifIndicator?.alive()) {
     alive: () => !removed && host.isConnected,
     attach,
     setHidden(h) { root.adoptedStyleSheets = h ? [sheet, hideSheet] : [sheet]; },
-    remove() { removed = true; observer.disconnect(); host.remove(); },
+    remove() {
+      removed = true;
+      observer.disconnect();
+      host.remove();
+      for (const t of ['pointerdown', 'keydown']) window.removeEventListener(t, onInput, true);
+    },
   };
 }
