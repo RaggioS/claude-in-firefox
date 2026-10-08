@@ -31,6 +31,8 @@ const network = new Map(); // tabId -> request entries, newest last
 const topHost = new Map(); // tabId -> host of the top document (network log resets when it changes)
 const consoleTabs = new Set(); // tabs where read_console_messages switched console capture on
 const audit = [];
+const ownDownloads = new Set(); // download ids of exported recordings
+const downloads = new Map(); // download id -> sid, for downloads started by session tabs
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const textBlock = (t) => ({ type: 'text', text: t });
@@ -112,6 +114,7 @@ function serial(sid, fn) {
 
 // Called right before every side effect: the session may have ended, been stopped, or this call timed out.
 function ensureLive(ctx) {
+  if (paused.has(ctx.sid)) throw new Error('The user paused Claude in Firefox from the toolbar. Wait until the user resumes it, then try again.');
   if (sessions.get(ctx.sid) !== ctx.s || stopped.has(ctx.sid) || cancelled.has(ctx.key)) {
     throw new Error('Cancelled: the session ended, the user pressed Stop, or the call timed out.');
   }
@@ -135,6 +138,9 @@ function endSession(sid) {
   const s = sessions.get(sid);
   if (!s) return;
   sessions.delete(sid);
+  paused.delete(sid);
+  recStop(s);
+  s.rec = null;
   const tabIds = [...s.tabs];
   for (const tabId of tabIds) { removeIndicator(tabId); network.delete(tabId); consoleTabs.delete(tabId); }
   if (tabIds.length) browser.tabs.ungroup(tabIds).catch(() => {});
@@ -154,7 +160,7 @@ function sessionOfTab(tabId) {
 
 function updateBadge() {
   const n = sessions.size;
-  browser.browserAction.setBadgeText({ text: n ? String(n) : '' });
+  browser.browserAction.setBadgeText({ text: n ? (paused.size ? '⏸' : String(n)) : '' });
   browser.browserAction.setBadgeBackgroundColor({ color: '#d97757' });
   browser.browserAction.setTitle({ title: n ? `Claude in Firefox — ${n} active session${n > 1 ? 's' : ''}` : 'Claude in Firefox — idle' });
 }
@@ -210,11 +216,47 @@ browser.webNavigation.onCompleted.addListener(({ tabId, frameId, url }) => {
   if (frameId === 0 && sessionOfTab(tabId)[1] && isWeb(url) && !CifPolicy.check(url, denyList)) showIndicator(tabId);
 });
 
-browser.runtime.onMessage.addListener((msg, sender) => {
-  if (msg?.type !== 'stop' || !sender.tab) return;
-  const [sid] = sessionOfTab(sender.tab.id);
-  if (sid) stopSession(sid);
+// Files a session tab downloads (matched by the origin that started them), for list_downloads.
+browser.downloads.onCreated.addListener(async (d) => {
+  if (!sessions.size || ownDownloads.has(d.id)) return;
+  const origin = (u) => { try { const o = new URL(u).origin; return o === 'null' ? null : o; } catch { return null; } };
+  const from = origin(d.referrer) ?? origin(d.url);
+  if (!from) return;
+  for (const [sid, s] of sessions) {
+    for (const t of await liveTabs(s)) {
+      if (origin(t.url) !== from) continue;
+      downloads.set(d.id, sid);
+      if (downloads.size > 200) downloads.delete(downloads.keys().next().value);
+      return;
+    }
+  }
 });
+
+const POPUP_URL = browser.runtime.getURL('popup.html');
+
+browser.runtime.onMessage.addListener((msg, sender) => {
+  if (msg?.type === 'stop' && sender.tab) {
+    const [sid] = sessionOfTab(sender.tab.id);
+    if (sid) stopSession(sid);
+    return;
+  }
+  // The toolbar popup: only that extension page (never a tab or a content script) may pause or stop.
+  if (msg?.type === 'popup' && !sender.tab && sender.url === POPUP_URL) return popupCommand(msg.cmd);
+});
+
+async function popupCommand(cmd) {
+  if (cmd === 'pause') for (const sid of sessions.keys()) paused.add(sid);
+  else if (cmd === 'resume') paused.clear();
+  else if (cmd === 'stop') { for (const sid of [...sessions.keys()]) stopSession(sid); paused.clear(); }
+  updateBadge();
+  const list = [];
+  for (const [sid, s] of sessions) {
+    const tabs = await liveTabs(s);
+    list.push({ id: sid.slice(0, 8), paused: paused.has(sid), recording: s.rec?.recording ? s.rec.format : null,
+      tabs: tabs.map((t) => ({ title: titleOf(t), host: (() => { try { return new URL(t.url).hostname; } catch { return ''; } })() })) });
+  }
+  return { sessions: list, audit: audit.slice(-40).reverse() };
+}
 
 // Dialog answering (and console capture when asked) in the page's own world (content/page-hooks.js); idempotent.
 async function injectHooks(tabId, frameId, withConsole = false) {
@@ -475,6 +517,14 @@ async function capture(ctx, tabId, options) {
 
 const clampScale = (v) => Math.min(1, Math.max(0.1, Number(v) || 1));
 
+// Copies a fresh PNG of the same view to the clipboard (the user pastes it elsewhere).
+async function copyToClipboard(ctx, tab, options) {
+  const png = await capture(ctx, tab.id, { ...options, format: 'png' });
+  const bytes = Uint8Array.from(atob(png), (c) => c.charCodeAt(0));
+  await browser.clipboard.setImageData(bytes.buffer, 'png');
+  return ' Copied to the clipboard as PNG.';
+}
+
 function shotId() {
   const b = crypto.getRandomValues(new Uint8Array(9));
   return 'ss_' + [...b].map((x) => '0123456789abcdefghijklmnopqrstuvwxyz'[x % 36]).join('');
@@ -487,6 +537,7 @@ async function screenshot(ctx, tab, scale) {
   ctx.s.frame.set(tab.id, f);
   const fw = Math.round(vp.w * f), fh = Math.round(vp.h * f);
   const data = await capture(ctx, tab.id, { format: 'jpeg', quality: 80, scale: f * scale });
+  await recFrame(ctx.s, tab.id, { data, cssWidth: vp.w });
   const id = shotId();
   const w = Math.round(fw * scale), h = Math.round(fh * scale);
   const text = `Successfully captured screenshot (${w}x${h}, jpeg) - ID: ${id}`
@@ -506,7 +557,7 @@ async function zoom(ctx, tab, region, scale) {
   const data = await capture(ctx, tab.id, { format: 'jpeg', quality: 85, rect, scale: detail });
   return {
     text: `Successfully captured zoomed screenshot of region (${region[0]},${region[1]}) to (${region[2]},${region[3]}) - ${Math.round(w * detail)}x${Math.round(h * detail)} pixels`,
-    images: [data], context: 'executed',
+    images: [data], context: 'executed', capture: { rect, scale: detail },
   };
 }
 
@@ -586,6 +637,7 @@ const SETTLE_MS = 3000;
 
 // After an action: in-flight requests it started, a navigation it caused, then a quiet DOM (all capped).
 async function settle(ctx, tabId, frameId, t0) {
+  await sleep(120); // webRequest events of requests the action started reach this page asynchronously
   while (Date.now() - t0 < SETTLE_MS && pendingFor(tabId, t0) > 0) await sleep(50);
   for (let t = await browser.tabs.get(tabId).catch(() => null); t?.status === 'loading' && Date.now() - t0 < 2 * SETTLE_MS;) {
     await sleep(100);
@@ -629,6 +681,7 @@ async function act(ctx, tab, { frameId = 0, at = null, to = null, kind, label },
   const frame = frameId ? await browser.webNavigation.getFrame({ tabId: tab.id, frameId }).catch(() => null) : { url: tab.url };
   if (frame && /^https?:/i.test(frame.url) && !CifPolicy.check(frame.url, denyList)) await injectHooks(tab.id, frameId);
   await showCursor(tab.id, at, kind, input.action_summary || label, to);
+  await recFrame(ctx.s, tab.id, { action: { kind, label: input.action_summary || label, x: at?.x, y: at?.y, x2: to?.x, y2: to?.y } });
   const accept = input.dialog === 'accept';
   await agent(ctx, tab.id, 'before', [accept, accept ? input.dialog_text ?? null : null], { frameId, files: INPUT });
   const t0 = Date.now();
@@ -791,6 +844,9 @@ const TOOLS = {
     }
     const verb = url === 'back' ? 'Navigated back to' : url === 'forward' ? 'Navigated forward to' : 'Navigated to';
     let text = load.ok ? `${verb} ${tab.url}` : `Navigation did not complete (${load.error}). Current page: ${tab.url}`;
+    let host = '';
+    try { host = new URL(tab.url).hostname; } catch {}
+    await recFrame(ctx.s, tabId, { action: { kind: 'navigate', label: `Open ${host || tab.url}` } });
     if (load.ok && isWeb(tab.url)) text += await attend(tab, await agent(ctx, tabId, 'attention').catch(() => null));
     return { text, context: 'executed', nudge: true, extra: extra ? [extra] : [] };
   },
@@ -807,10 +863,16 @@ const TOOLS = {
     requireWeb(tab.url);
     switch (action) {
       case 'screenshot': {
-        const shot = await screenshot(ctx, tab, clampScale(input.scale));
-        return { text: shot.text, images: [shot.data], context: 'executed' };
+        const scale = clampScale(input.scale);
+        const shot = await screenshot(ctx, tab, scale);
+        const copied = input.copy_to_clipboard ? await copyToClipboard(ctx, tab, { scale: ctx.s.frame.get(tab.id) * scale }) : '';
+        return { text: shot.text + copied, images: [shot.data], context: 'executed' };
       }
-      case 'zoom': return zoom(ctx, tab, input.region, clampScale(input.scale));
+      case 'zoom': {
+        const r = await zoom(ctx, tab, input.region, clampScale(input.scale));
+        if (input.copy_to_clipboard) r.text += await copyToClipboard(ctx, tab, r.capture);
+        return r;
+      }
       case 'left_click': case 'right_click': case 'double_click': case 'triple_click': {
         const p = await pointOf(ctx, tab, input.ref, input.coordinate);
         const count = { double_click: 2, triple_click: 3 }[action] ?? 1;
@@ -853,6 +915,8 @@ const TOOLS = {
         const note = await agent(ctx, tab.id, 'scroll', [p.x, p.y, dir, amount], { frameId: p.frameId, files: INPUT });
         await sleep(150); // let scroll handlers and lazy content settle before the picture
         const shot = await screenshot(ctx, tab, 1);
+        const last = ctx.s.rec?.frames?.at(-1);
+        if (last && !last.action) last.action = { kind: 'scroll', label: input.action_summary || `Scroll ${dir}` };
         return { ...base, text: withNote(`Scrolled ${dir} by ${amount} ticks ${p.label}`, note), images: [shot.data] };
       }
       case 'scroll_to': {
@@ -984,6 +1048,18 @@ const TOOLS = {
     await browser.windows.update(tab.windowId, { width: w, height: h, state: 'normal' });
     ctx.s.frame.delete(tab.id);
     return { text: `Successfully resized window containing tab ${tab.id} to ${w}x${h} pixels`, context: 'none', nudge: true };
+  },
+
+  gif_creator: (ctx, input) => gifCreator(ctx, input),
+
+  async list_downloads(ctx, { limit = 10 }) {
+    const n = Math.min(Math.max(Math.trunc(Number(limit)) || 10, 1), 50);
+    const mine = [...downloads].filter(([, sid]) => sid === ctx.sid).map(([id]) => id).slice(-n).reverse();
+    const items = [];
+    for (const id of mine) { const [d] = await browser.downloads.search({ id }); if (d) items.push(d); }
+    if (!items.length) return { text: 'No downloads from this session yet.', context: 'none' };
+    const body = items.map((d, i) => `${i + 1}. ${d.filename}\n   state: ${d.state}${d.error ? ` (${d.error})` : ''}\n   size: ${d.totalBytes >= 0 ? d.totalBytes : d.bytesReceived} bytes\n   from: ${bareUrl(d.url)}`).join('\n\n');
+    return { text: `Found ${items.length} download${items.length === 1 ? '' : 's'}:\n\n${body}`, context: 'none' };
   },
 
   async browser_batch(ctx, { actions }) {

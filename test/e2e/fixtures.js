@@ -28,6 +28,15 @@ const routes = {
 <iframe id="sd" title="Srcdoc frame" srcdoc="<button onclick=&quot;this.textContent='srcdoc clicked'&quot;>Srcdoc button</button>" width="300" height="80"></iframe>
 <button id="go" onclick="fetch('/api/ping', { headers: { 'X-Auth-Key': 'k-secret', 'X-Trace': 'abc' } }); fetch('http://www.paypal.com/pixel', { mode: 'no-cors' }); fetch('/redir-deny', { mode: 'no-cors' })">Fire requests</button>
 <script>document.getElementById('host').attachShadow({ mode: 'closed' }).innerHTML = '<iframe src="http://www.paypal.com/frame" width="300" height="150"></iframe>';</script></main>`)],
+  '/actions': [{}, page('Actions fixture', `<main><h1>Actions</h1>
+<button onclick="document.getElementById('out').textContent = confirm('Delete this item?') ? 'deleted' : 'kept'">Delete item</button>
+<button onclick="document.getElementById('out').textContent = 'name:' + prompt('Your name?')">Ask name</button>
+<button onclick="alert('Hello from alert')">Say hello</button>
+<button onclick="fetch('/api/slow').then(() => { const b = document.createElement('button'); b.textContent = 'Loaded button'; const a = document.createElement('div'); a.setAttribute('role', 'alert'); a.textContent = 'Saved!'; document.querySelector('main').append(b, a); })">Load more</button>
+<a href="/file.txt" download>Download file</a> <a href="/login">Sign in</a>
+<p id="out"></p></main>`)],
+  '/login': [{}, page('Login fixture', '<main><h1>Sign in</h1><form><label>Email <input type="email"></label><label>Password <input type="password"></label></form></main>')],
+  '/file.txt': [{ 'Content-Type': 'text/plain', 'Content-Disposition': 'attachment; filename="report.txt"' }, 'fixture file'],
 };
 
 // Pages of the denied host, reached through the fixture server acting as the browser's HTTP proxy.
@@ -47,7 +56,8 @@ export function startFixtures(port = 8765) {
     } else {
       r = routes[req.url] ?? routes[req.url.replace(/\?.*$/, '')];
     }
-    if (!r) { res.writeHead(404); return res.end(); }
+    if (!r && req.url !== '/api/slow') { res.writeHead(404); return res.end(); }
+    if (req.url === '/api/slow') { setTimeout(() => { res.writeHead(200, { 'Content-Type': 'application/json' }); res.end('{}'); }, 400); return; }
     res.writeHead(r[2] ?? 200, { 'Content-Type': 'text/html; charset=utf-8', ...r[0] });
     res.end(r[1]);
   });

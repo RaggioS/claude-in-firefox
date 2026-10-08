@@ -46,6 +46,25 @@
     addEventListener('unhandledrejection', (e) => push('exception', ['Uncaught (in promise)', e.reason], ''));
   };
 
+  // fetch/XHR still in flight, so the agent can wait for requests an action started (webRequest events
+  // reach the background too late to be sure).
+  let inflight = 0;
+  const done = () => { inflight = Math.max(0, inflight - 1); };
+  const origFetch = window.fetch;
+  window.fetch = function fetch(...args) {
+    inflight++;
+    let p;
+    try { p = origFetch.apply(this, args); } catch (e) { done(); throw e; }
+    p.then(done, done);
+    return p;
+  };
+  const origSend = XMLHttpRequest.prototype.send;
+  XMLHttpRequest.prototype.send = function send(...args) {
+    inflight++;
+    this.addEventListener('loadend', done, { once: true });
+    try { return origSend.apply(this, args); } catch (e) { done(); throw e; }
+  };
+
   const note = (type, message, answer) => {
     dialogs.push({ type, message: String(message ?? '').slice(0, 500), answer });
     if (dialogs.length > 20) dialogs.shift();
@@ -68,6 +87,7 @@
     value: Object.freeze({
       enableConsole,
       consoleOn: () => consoleOn,
+      inflight: () => inflight,
       readConsole: () => JSON.stringify(buf),
       clearConsole: () => { buf.length = 0; },
       setDialogPolicy: (accept, text) => { policy = { accept: Boolean(accept), text: text == null ? null : String(text) }; },

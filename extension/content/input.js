@@ -189,6 +189,24 @@ if (!globalThis.__cifInput) {
     },
 
     // frameId of the focused iframe, so keys and text go where the caret is.
+    // Drops files (base64) at a point: drag events with a DataTransfer, or straight into a file input there.
+    dropFiles(x, y, list) {
+      const el = at(x, y);
+      if (!el) return { error: `No element at (${Math.round(x)}, ${Math.round(y)}).` };
+      const dt = new DataTransfer();
+      for (const f of list) dt.items.add(new File([Uint8Array.from(atob(f.b64), (c) => c.charCodeAt(0))], f.name, { type: f.type }));
+      const input = el.closest('input[type="file"]');
+      if (input) {
+        input.files = dt.files;
+        fire(input, Event, 'input', {});
+        fire(input, Event, 'change', {});
+        return { value: '' };
+      }
+      const m = mods('');
+      for (const type of ['dragenter', 'dragover', 'drop']) fire(el, DragEvent, type, { ...mouseInit(x, y, m), dataTransfer: dt });
+      return { value: '' };
+    },
+
     focusedFrame() {
       const a = deepActive();
       if (!a || (a.tagName !== 'IFRAME' && a.tagName !== 'FRAME')) return null;

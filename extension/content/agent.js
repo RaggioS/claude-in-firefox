@@ -114,7 +114,9 @@ if (!globalThis.__cifAgent) {
     // (controls, dialogs, toasts), how page dialogs were answered, and pages that need the user.
     async after(quietMs, capMs) {
       const start = performance.now();
-      while (watch.observer && performance.now() - start < capMs && performance.now() - watch.last < quietMs) {
+      const hooks = window.wrappedJSObject.__cifHooks;
+      const busy = () => performance.now() - watch.last < quietMs || (Number(hooks?.inflight?.()) || 0) > 0;
+      while (watch.observer && performance.now() - start < capMs && busy()) {
         await new Promise((r) => setTimeout(r, 40));
       }
       watch.observer?.disconnect();

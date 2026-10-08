@@ -1,0 +1,36 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Claude in Firefox</title>
+<style>
+  :root { color-scheme: light dark; --accent: hsl(15 63% 60%); --muted: #8889; font: 13px/1.4 system-ui, -apple-system, sans-serif; }
+  body { margin: 0; padding: 12px 14px 14px; width: 340px; }
+  header { display: flex; align-items: center; gap: 8px; font-weight: 600; font-size: 14px; }
+  .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--muted); transition: background .2s; }
+  .dot.on { background: var(--accent); animation: pulse 1.4s ease-in-out infinite; }
+  @keyframes pulse { 50% { opacity: .5; } }
+  .row { display: flex; gap: 8px; margin: 10px 0 4px; }
+  button { flex: 1; padding: 6px 0; border-radius: 7px; border: 0; font: inherit; cursor: pointer; color: #fff; background: hsl(20 14% 30%);
+    transition: filter .15s, transform .1s; }
+  button:hover { filter: brightness(1.15); }
+  button:active { transform: scale(.97); }
+  button.stop { background: hsl(0 65% 50%); }
+  button:disabled { opacity: .4; cursor: default; filter: none; transform: none; }
+  h2 { font-size: 11px; text-transform: uppercase; letter-spacing: .06em; opacity: .6; margin: 12px 0 4px; }
+  .session { padding: 6px 8px; border-radius: 7px; background: #8881; margin-bottom: 4px; }
+  .session small { opacity: .65; }
+  ol { list-style: none; margin: 0; padding: 0; max-height: 260px; overflow: auto; }
+  li { display: grid; grid-template-columns: 52px 1fr; gap: 6px; padding: 4px 0; border-bottom: 1px solid #8882; }
+  li time { opacity: .55; font-variant-numeric: tabular-nums; }
+  li .bad { color: hsl(0 70% 60%); }
+  .empty { opacity: .6; padding: 4px 0; }
+</style>
+<header><span id="dot" class="dot"></span><span id="status">Idle</span></header>
+<div class="row">
+  <button id="pause" type="button">Pause</button>
+  <button id="stop" class="stop" type="button">Stop</button>
+</div>
+<h2>Sessions</h2>
+<div id="sessions"></div>
+<h2>Recent actions</h2>
+<ol id="audit"></ol>
+<script src="popup.js"></script>

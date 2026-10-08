@@ -43,7 +43,7 @@ Tab context block, appended as its own text block after the main result:
 | scroll | `Scrolled down by 10 ticks at (x, y)` followed by a screenshot image block |
 | scroll_to | `Scrolled to element with reference: ref_N` |
 | left_click_drag | `Dragged from (x0, y0) to (x1, y1)` |
-| wait | `Waited for 3 seconds` |
+| wait | `Waited for 3 seconds`; singular `Waited for 1 second` (verified) |
 | unknown ref | error `No element found with reference: "ref_N". The element may have been removed from the page.` |
 | read_page | lines `role "name" [ref_N] attr="v"`, one leading space per depth level, then `\n\nViewport: WxH` |
 | find | `Found 2 matching elements\n\n- ref_N: role "name" (tag-or-type) - why it matches`; 1 → `Found 1 matching element`; >20 → `Found 20 matching elements (showing first 20, use a more specific query to narrow results)` |
@@ -63,4 +63,27 @@ Tab context block, appended as its own text block after the main result:
 
 - Tab outside the group: `Tab N is not in Claude's tab group for this session. Tools can only target tabs inside the group. Call tabs_context_mcp to list valid tabs (or create the group with createIfEmpty: true), or tabs_create_mcp to add a tab.`
 - Internal page: `Can't interact with browser-internal or unparseable URLs. Navigate to a web page first.`
+- Group gone (tabs_create_mcp after all session tabs were closed): `This session's tab group no longer exists (tabs were closed). Call tabs_context_mcp with createIfEmpty: true to create a new one.`
 - Timeout: `The "<tool>" tool did not respond in time. ... The page may also be loading or unresponsive, or <browser> may be waiting for the user. Try a lighter operation (e.g., "get_page_text" instead of a screenshot) once. ...`
+
+## Firefox additions (not in Chrome, additive only)
+
+Chrome's own text always comes first; additions are appended so a model used to Chrome reads the same start.
+
+| Where | Addition |
+|---|---|
+| click, hover, type, key, drag, form_input | after settling (page fetch/XHR, webRequest, navigation, quiet DOM; capped at 3 s): `\n\nThe page navigated to URL`, `\n\nThe page opened a confirm dialog: "msg". It was dismissed (Cancel). To accept it, repeat the action with dialog: "accept" (plus dialog_text for a prompt).`, `\n\nNew on the page:\n<read_page lines, max 15>\n(+N more: use read_page)` |
+| any action or navigate | `\n\nNote: this page shows a login form / CAPTCHA / payment form. If it needs the user's own credentials, a CAPTCHA or a payment, ask the user to complete this step in Firefox (the Claude window is highlighted for them), then continue.` (once per tab, page and kind; the window flashes and a notification is shown) |
+| click on a native select or file input, scroll at an edge | short note appended to Chrome's text, e.g. `(already at the edge: nothing moved)` |
+| computer `dialog`, `dialog_text` | how a dialog opened by this action is answered (default dismiss) |
+| computer `copy_to_clipboard` | ` Copied to the clipboard as PNG.` appended |
+| read_page `grep`, `ignore_selectors`; read_network_requests `include_headers` | headers are allow-listed, other values `[redacted]`, URL headers without query/fragment |
+| read_network_requests "none" note | `Network tracking starts when Claude starts working in the tab.` (deliberate: Firefox logs from session start) |
+| gif_creator `format: "webm"` | real-time video of the tab with the visible cursor |
+| list_downloads | `Found N downloads:\n\n1. <path>\n   state: complete\n   size: N bytes\n   from: <url without query>` |
+
+gif_creator result texts (Chrome's exact wording not found in transcripts, ours):
+`Started recording. Take a screenshot now to capture the initial state as the first frame.`,
+`Stopped recording. N frames captured. Use action "export" to create the GIF.`,
+`Exported name.gif (N frames, WxH, X KB) and downloaded it to <path>`, `... and dropped it at (x, y)`,
+`Cleared the recording and discarded all frames.`

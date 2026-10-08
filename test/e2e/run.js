@@ -1,6 +1,9 @@
 // End-to-end: temporary Firefox profile (web-ext) + extension + native host + MCP server over stdio.
 // Installs the native host manifest for the current checkout. Closes Firefox when done.
 import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import assert from 'node:assert/strict';
 import { startFixtures } from './fixtures.js';
@@ -46,7 +49,10 @@ async function step(name, fn) {
 const fixtures = await startFixtures();
 ensureNativeManifest();
 // Plain-http traffic to other hosts goes through the fixture server, which plays www.paypal.com (on the deny-list).
-const prefs = ['network.proxy.type=1', 'network.proxy.http=127.0.0.1', 'network.proxy.http_port=8765', 'dom.security.https_first=false',
+// Downloads of the temporary profile go to a temporary folder, never to the user's Downloads.
+const downloadDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cif-e2e-dl-'));
+const prefs = [`browser.download.dir=${downloadDir}`, 'browser.download.folderList=2', 'browser.download.useDownloadDir=true',
+  'browser.download.always_ask_before_handling_new_types=false', 'network.proxy.type=1', 'network.proxy.http=127.0.0.1', 'network.proxy.http_port=8765', 'dom.security.https_first=false',
   'dom.security.https_first_pbm=false'].flatMap((p) => ['--pref', p]);
 const webExt = spawn(`${root}node_modules/.bin/web-ext`, ['run', '--source-dir', `${root}extension`, '--no-reload', '--no-input', ...prefs,
   '--firefox', process.env.FIREFOX ?? '/Applications/Firefox.app/Contents/MacOS/firefox'], { stdio: 'ignore' });
@@ -231,6 +237,75 @@ try {
     assert.match(net, /redir-deny\n   method: GET\n   error: redirected to a blocked site/);
   });
 
+  await step('dialogs are answered and reported', async () => {
+    await mcp.call('navigate', { url: `${B}/actions`, tabId });
+    const tree = textOf(await mcp.call('read_page', { tabId, filter: 'interactive' }));
+    const ref = (name) => new RegExp(`button "${name}" \\[(ref_\\d+)\\]`).exec(tree)[1];
+    const out = async () => first(await mcp.call('javascript_tool', { action: 'javascript_exec', text: "document.getElementById('out').textContent", tabId }));
+    const del = textOf(await mcp.call('computer', { action: 'left_click', ref: ref('Delete item'), tabId }));
+    assert.match(del, /The page opened a confirm dialog: "Delete this item\?"\. It was dismissed \(Cancel\)\. To accept it, repeat the action with dialog: "accept"/);
+    assert.equal(await out(), 'kept');
+    assert.match(textOf(await mcp.call('computer', { action: 'left_click', ref: ref('Delete item'), dialog: 'accept', tabId })), /It was accepted \(OK\)/);
+    assert.equal(await out(), 'deleted');
+    assert.match(textOf(await mcp.call('computer', { action: 'left_click', ref: ref('Ask name'), dialog: 'accept', dialog_text: 'Ada', tabId })), /prompt dialog: "Your name\?"\. It was answered "Ada"/);
+    assert.equal(await out(), 'name:Ada');
+    assert.match(textOf(await mcp.call('computer', { action: 'left_click', ref: ref('Say hello'), tabId })), /alert dialog: "Hello from alert"\. It was closed\./);
+  });
+
+  await step('actions wait for the page and report what changed', async () => {
+    const tree = textOf(await mcp.call('read_page', { tabId, filter: 'interactive' }));
+    const more = /button "Load more" \[(ref_\d+)\]/.exec(tree)[1];
+    const t = textOf(await mcp.call('computer', { action: 'left_click', ref: more, action_summary: 'Loads more items', tabId }));
+    assert.match(t, /New on the page:\nbutton "Loaded button" \[ref_\d+\]\nalert "Saved!" \[ref_\d+\]/);
+    const cursor = first(await mcp.call('javascript_tool', { action: 'javascript_exec', text: "document.querySelectorAll('[data-cif-ignore]').length", tabId }));
+    assert.ok(Number(cursor) >= 2, 'indicator and cursor overlays are on the page');
+  });
+
+  await step('pages that need the user are flagged', async () => {
+    const t = textOf(await mcp.call('navigate', { url: `${B}/login`, tabId }));
+    assert.match(t, /Note: this page shows a login form\. If it needs the user's own credentials/);
+    const again = textOf(await mcp.call('navigate', { url: `${B}/login`, tabId }));
+    assert.doesNotMatch(again, /Note: this page shows/, 'flagged once per page');
+  });
+
+  await step('screenshot copied to the clipboard', async () => {
+    const r = await mcp.call('computer', { action: 'screenshot', copy_to_clipboard: true, tabId });
+    assert.ok(!r.isError, textOf(r));
+    assert.match(textOf(r), /Copied to the clipboard as PNG\./);
+  });
+
+  await step('gif_creator records, exports and downloads a GIF', async () => {
+    await mcp.call('navigate', { url: `${B}/actions`, tabId });
+    assert.match(textOf(await mcp.call('gif_creator', { action: 'start_recording', tabId })), /^Started recording/);
+    await mcp.call('computer', { action: 'screenshot', scale: 0.3, tabId });
+    const tree = textOf(await mcp.call('read_page', { tabId, filter: 'interactive' }));
+    await mcp.call('computer', { action: 'left_click', ref: /button "Delete item" \[(ref_\d+)\]/.exec(tree)[1], action_summary: 'Deletes the item', tabId });
+    await mcp.call('computer', { action: 'screenshot', scale: 0.3, tabId });
+    assert.match(textOf(await mcp.call('gif_creator', { action: 'stop_recording', tabId })), /Stopped recording\. 3 frames captured/);
+    const ex = textOf(await mcp.call('gif_creator', { action: 'export', download: true, filename: 'flow', tabId }));
+    const m = /^Exported flow\.gif \(3 frames, \d+x\d+, \d+ KB\) and downloaded it to (.+\.gif)/m.exec(ex);
+    assert.ok(m, ex);
+    assert.equal(fs.readFileSync(m[1]).subarray(0, 6).toString(), 'GIF89a');
+    assert.match(textOf(await mcp.call('list_downloads', {})), /flow\.gif\n   state: complete/);
+  });
+
+  await step('gif_creator records a WebM video', async () => {
+    assert.match(textOf(await mcp.call('gif_creator', { action: 'start_recording', format: 'webm', tabId })), /^Started recording a WebM video/);
+    await mcp.call('computer', { action: 'scroll', coordinate: [200, 200], scroll_direction: 'down', tabId });
+    await mcp.call('computer', { action: 'wait', duration: 2, tabId });
+    const ex = textOf(await mcp.call('gif_creator', { action: 'export', download: true, filename: 'flow', tabId }));
+    const m = /^Exported flow\.webm \(WebM video, \d+ KB\) and downloaded it to (.+\.webm)/m.exec(ex);
+    assert.ok(m, ex);
+    assert.deepEqual([...fs.readFileSync(m[1]).subarray(0, 4)], [0x1a, 0x45, 0xdf, 0xa3]);
+  });
+
+  await step('downloads started by the page are listed', async () => {
+    const tree = textOf(await mcp.call('read_page', { tabId, filter: 'interactive' }));
+    await mcp.call('computer', { action: 'left_click', ref: /link "Download file" \[(ref_\d+)\]/.exec(tree)[1], tabId });
+    await sleep(1000);
+    assert.match(textOf(await mcp.call('list_downloads', {})), /report\.txt\n   state: complete/);
+  });
+
   await step('resize_window', async () => {
     assert.match(textOf(await mcp.call('resize_window', { tabId, width: 900, height: 700 })), new RegExp(`^Successfully resized window containing tab ${tabId} to 900x700 pixels`));
   });
@@ -256,6 +331,7 @@ try {
   webExt.kill('SIGINT');
   fixtures.close();
   await sleep(1000);
+  fs.rmSync(downloadDir, { recursive: true, force: true });
 }
 
 for (const r of results) console.log(r.join('  '));
