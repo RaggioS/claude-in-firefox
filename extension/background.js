@@ -16,7 +16,7 @@ const IMAGE_BUDGET = 24 * 1024 * 1024; // base64 bytes of images in one result
 const RESULT_MAX = 48 * 1024 * 1024; // whole result; the MCP side accepts 64 MB lines
 const INTERNAL = "Can't interact with browser-internal or unparseable URLs. Navigate to a web page first.";
 const NUDGE = '<system-reminder>You used a single tool call this turn. Prefer browser_batch to execute multiple actions in one call — it is significantly faster. Batch your next sequence of clicks, types, navigations, and screenshots together.</system-reminder>';
-const CLEANUP = 'Tabs in this group were opened for this task and are yours to clean up: close each with tabs_close_mcp once you no longer need it and before finishing, unless the user asked to see it or wants it kept open.';
+const CLEANUP = 'Tabs in this group were opened for this task and are yours to clean up: close each with tabs_close_mcp once you no longer need it and before finishing, unless the user asked to see it or wants it kept open. When this Claude Code session ends, Firefox closes the tabs the user never opened: to leave one for the user, tell them to open it.';
 const A11Y = ['content/a11y.js'];
 const INPUT = ['content/a11y.js', 'content/input.js'];
 
@@ -72,6 +72,12 @@ async function init() {
   denyList = s.denyList ?? CifPolicy.STARTER_DENY_LIST;
   audit.push(...(s.audit ?? []));
   await browser.storage.local.set({ ...profile, denyList });
+  // Sessions do not outlive a restart, but Firefox restores tab groups: Claude groups left from before go
+  // back to the user as ordinary tabs.
+  for (const g of await browser.tabGroups.query({ title: 'Claude', color: 'orange' }).catch(() => [])) {
+    const tabs = await browser.tabs.query({ groupId: g.id }).catch(() => []);
+    if (tabs.length) browser.tabs.ungroup(tabs.map((t) => t.id)).catch(() => {});
+  }
   browser.storage.onChanged.addListener((c) => {
     if (c.denyList) denyList = c.denyList.newValue ?? [];
     if (c.label) { profile.label = c.label.newValue || 'Firefox'; port?.postMessage({ type: 'label', label: profile.label }); }
@@ -94,7 +100,7 @@ function connect() {
 
 function onHostMessage(msg) {
   if (msg.type === 'ready') backoff = 500;
-  else if (msg.type === 'session_end') endSession(msg.sid);
+  else if (msg.type === 'session_end') endSession(msg.sid, { close: true });
   else if (msg.type === 'request') handleRequest(msg);
 }
 
@@ -230,9 +236,11 @@ function session(sid) {
   return s;
 }
 
-// Tabs the user never looked at close with the session (Claude's work there is over); the others go back to
-// the user as ordinary tabs. Stop keeps them all, so the user can see where Claude was.
-function endSession(sid, { close = true } = {}) {
+// When Claude Code ends the conversation (close: true), tabs the user never looked at close: Claude's work
+// there is over. Every other tab goes back to the user as an ordinary tab, without anything of Claude in the
+// page. Tabs that wait for the user (login, CAPTCHA, payment) always stay. Stop and a lost native host keep
+// all tabs: the user can see where Claude was.
+function endSession(sid, { close = false } = {}) {
   stash.delete(sid);
   for (const [nid, p] of pairs) if (p.sid === sid) { pairs.delete(nid); browser.notifications.clear(nid); }
   const s = sessions.get(sid);
@@ -240,31 +248,28 @@ function endSession(sid, { close = true } = {}) {
   sessions.delete(sid);
   recStop(s);
   s.rec = null;
-  const tabIds = [...s.tabs];
-  const closing = close ? tabIds.filter((id) => !s.seen.has(id)) : [];
-  const kept = tabIds.filter((id) => !closing.includes(id));
-  for (const tabId of tabIds) {
-    removeIndicator(tabId);
-    dropEarlyHooks(tabId);
-    network.delete(tabId);
-    consoleTabs.delete(tabId);
-  }
-  // The kept tabs go back to the user: nothing of Claude stays in their pages.
-  for (const tabId of kept) {
+  const giveBack = (tabId) => {
     browser.scripting.executeScript({
       target: { tabId, allFrames: true },
       func: () => { globalThis.__cifCursor?.remove(); globalThis.__cifHooks?.uninstall(); },
     }).catch(() => {});
+    browser.tabs.ungroup([tabId]).catch(() => {});
+  };
+  for (const tabId of s.tabs) {
+    removeIndicator(tabId);
+    dropEarlyHooks(tabId);
+    network.delete(tabId);
+    consoleTabs.delete(tabId);
+    if (close && !s.seen.has(tabId) && !attentionUrl.has(tabId)) browser.tabs.remove(tabId).catch(() => giveBack(tabId));
+    else giveBack(tabId);
   }
-  if (closing.length) browser.tabs.remove(closing).catch(() => {});
-  if (kept.length) browser.tabs.ungroup(kept).catch(() => {});
   syncNetwork();
   updateBadge();
 }
 
 function stopAll() {
   setHold('stopped');
-  for (const sid of [...sessions.keys()]) endSession(sid, { close: false });
+  for (const sid of [...sessions.keys()]) endSession(sid);
 }
 
 function sessionOfTab(tabId) {
@@ -282,7 +287,8 @@ function updateBadge() {
 setInterval(() => {
   const now = Date.now();
   for (const [sid, s] of sessions) {
-    if (now - s.lastActive > IDLE_MS) endSession(sid);
+    // A session with tabs lasts until Claude Code ends it (or Stop): Claude may come back to its tabs.
+    if (now - s.lastActive > IDLE_MS && !s.tabs.size) endSession(sid);
     for (const [id, shot] of s.shots) if (now - shot.t > SHOT_TTL_MS) s.shots.delete(id);
   }
   for (const [sid, st] of stash) if (now - st.t > 2 * 60000) stash.delete(sid);
@@ -290,7 +296,7 @@ setInterval(() => {
 }, 60000);
 
 browser.tabs.onRemoved.addListener((tabId) => {
-  for (const s of sessions.values()) { s.tabs.delete(tabId); s.frame.delete(tabId); }
+  for (const s of sessions.values()) { s.tabs.delete(tabId); s.frame.delete(tabId); s.opened.delete(tabId); }
   network.delete(tabId);
   topHost.delete(tabId);
   consoleTabs.delete(tabId);
@@ -298,46 +304,63 @@ browser.tabs.onRemoved.addListener((tabId) => {
   dropEarlyHooks(tabId);
 });
 
-// Claude works in background tabs of the user's window. A tab that a session page opens in the foreground
-// (target=_blank, window.open) must not take the user's view: the user's tab comes back at once.
+// Claude works in background tabs of the user's window. A tab or window that a Claude page opens by itself
+// (target=_blank, window.open) must not take the user's view: the user's tab or window comes back at once.
 const lastSwitch = new Map(); // windowId -> { tabId, previousTabId } of the latest tab switch
+let focus = [null, null]; // the previously and the currently focused window
+const ownWindows = new Map(); // windowId -> time Claude opened it
+const acting = new Map(); // tabId -> number of Claude's page actions running there
 
-function keepUserTab(s, tabId, previousTabId) {
-  if (previousTabId != null && !sessionOfTab(previousTabId)[1]) browser.tabs.update(previousTabId, { active: true }).catch(() => {});
-  else s.seen.add(tabId); // the user was on a Claude tab already
+browser.windows.onRemoved.addListener((windowId) => { lastSwitch.delete(windowId); ownWindows.delete(windowId); });
+
+const justOpened = (s, tabId) => Date.now() - (s.opened.get(tabId) ?? 0) < 500;
+
+// Gives the user their tab back, unless they moved on in the meantime.
+async function keepUserTab(s, tabId, previousTabId) {
+  if (previousTabId != null && !sessionOfTab(previousTabId)[1]) {
+    if ((await browser.tabs.get(tabId).catch(() => null))?.active) browser.tabs.update(previousTabId, { active: true }).catch(() => {});
+  } else if (s.seen.has(previousTabId)) s.seen.add(tabId); // the user was watching Claude's tab
 }
 
-// Tabs opened from a session tab (target=_blank, window.open) belong to that session too.
+// Tabs opened from a session tab belong to that session when Claude opened them: from a tab the user never
+// looked at, or during an action of Claude there. A tab the user opens from a Claude tab they are reading
+// (ctrl-click, middle click) stays theirs.
 browser.tabs.onCreated.addListener((tab) => {
   const [, s] = sessionOfTab(tab.openerTabId);
-  if (!s) return;
+  if (!s || (s.seen.has(tab.openerTabId) && !acting.has(tab.openerTabId))) return;
   s.tabs.add(tab.id);
   s.opened.set(tab.id, Date.now());
-  // Firefox selects such a tab right before or right after reporting it: look again once that is done.
+  // Firefox selects such a tab, or focuses a new window, right before or right after reporting it.
   setTimeout(async () => {
     const t = await browser.tabs.get(tab.id).catch(() => null);
-    const sw = lastSwitch.get(t?.windowId);
-    if (t?.active && sw?.tabId === t.id && s.opened.delete(t.id)) keepUserTab(s, t.id, sw.previousTabId);
+    if (!t) return;
+    const sw = lastSwitch.get(t.windowId);
+    if (t.active && sw?.tabId === t.id) keepUserTab(s, t.id, sw.previousTabId);
+    const [prev, cur] = focus;
+    if (cur === t.windowId && prev != null && prev !== cur && (await browser.tabs.query({ windowId: t.windowId })).length === 1) {
+      browser.windows.update(prev, { focused: true }).catch(() => {});
+    }
   }, 150);
   if (s.groupId != null) browser.tabs.group({ groupId: s.groupId, tabIds: [tab.id] }).catch(() => {});
 });
 
-// Any later activation of a session tab is the user's own click: the user has seen it.
+// Any other activation of a session tab is the user's own click: the user has seen it.
 browser.tabs.onActivated.addListener(({ tabId, previousTabId, windowId }) => {
   lastSwitch.set(windowId, { tabId, previousTabId });
   const [, s] = sessionOfTab(tabId);
   if (!s) return;
-  const opened = s.opened.get(tabId);
-  s.opened.delete(tabId);
-  if (Date.now() - opened < 1000) keepUserTab(s, tabId, previousTabId);
+  if (justOpened(s, tabId)) keepUserTab(s, tabId, previousTabId);
   else s.seen.add(tabId);
 });
 
 // A window of its own (no normal window was open, or resize_window): the user looks at it by focusing it.
 browser.windows.onFocusChanged.addListener(async (windowId) => {
   if (windowId === browser.windows.WINDOW_ID_NONE) return;
+  focus = [focus[1], windowId];
+  if (Date.now() - (ownWindows.get(windowId) ?? 0) < 1000) return; // Firefox focusing a window Claude opened
   const [tab] = await browser.tabs.query({ windowId, active: true }).catch(() => []);
-  if (tab) sessionOfTab(tab.id)[1]?.seen.add(tab.id);
+  const s = tab && sessionOfTab(tab.id)[1];
+  if (s && !justOpened(s, tab.id)) s.seen.add(tab.id);
 });
 
 const isWeb = (url) => /^(https?|data):/i.test(url ?? '');
@@ -495,28 +518,47 @@ async function closeHooks(tabId) {
   return r?.result ?? [];
 }
 
+async function newGroup(windowId, tabId) {
+  const g = await browser.tabs.group({ tabIds: [tabId], createProperties: { windowId } });
+  await browser.tabGroups.update(g, { title: 'Claude', color: 'orange' });
+  return g;
+}
+
 async function addToGroup(s, tabId) {
   s.tabs.add(tabId);
   s.hadTabs = true;
-  const newGroup = async () => {
-    const g = await browser.tabs.group({ tabIds: [tabId], createProperties: { windowId: s.windowId } });
-    await browser.tabGroups.update(g, { title: 'Claude', color: 'orange' });
-    return g;
-  };
   // The group disappears when its last tab closes: start a new one.
-  s.groupId = s.groupId == null ? await newGroup() : await browser.tabs.group({ groupId: s.groupId, tabIds: [tabId] }).catch(newGroup);
+  s.groupId = s.groupId == null ? await newGroup(s.windowId, tabId)
+    : await browser.tabs.group({ groupId: s.groupId, tabIds: [tabId] }).catch(async () => {
+      // The group is still there (Firefox refuses while a private window is in front): keep it, this tab
+      // stays ungrouped but is still the session's.
+      if (await browser.tabGroups.get(s.groupId).then(() => true, () => false)) return s.groupId;
+      return newGroup(s.windowId, tabId);
+    });
 }
 
 // The window the user works in: the last focused normal, non-private one.
+// A window that holds Claude's tabs only (resize_window, or no window was open) is not the user's.
 async function userWindow() {
-  const ok = (w) => w && w.type === 'normal' && !w.incognito;
-  const last = await browser.windows.getLastFocused({ windowTypes: ['normal'] }).catch(() => null);
+  const ok = (w) => w && w.type === 'normal' && !w.incognito && w.tabs.some((t) => !sessionOfTab(t.id)[1]);
+  const last = await browser.windows.getLastFocused({ windowTypes: ['normal'], populate: true }).catch(() => null);
   if (ok(last)) return last;
-  return (await browser.windows.getAll({ windowTypes: ['normal'] })).find(ok) ?? null;
+  return (await browser.windows.getAll({ windowTypes: ['normal'], populate: true })).find(ok) ?? null;
+}
+
+// Firefox ignores focused: false (windows.json: "Opening inactive windows is not supported"): the window
+// that had the focus gets it back, and the focus Firefox gives the new window does not count as the user
+// looking at it.
+async function openWindow(props) {
+  const prev = await browser.windows.getLastFocused().catch(() => null);
+  const w = await browser.windows.create(props);
+  ownWindows.set(w.id, Date.now());
+  if (prev?.focused && prev.id !== w.id) await browser.windows.update(prev.id, { focused: true }).catch(() => {});
+  return w;
 }
 
 // A background tab in the user's own window: no new window, and the user stays on their tab.
-// Only when no normal window is open does Claude get an unfocused window of its own.
+// Only when no window of the user is open does Claude get a window of its own.
 async function createTab(ctx) {
   const { s } = ctx;
   const win = (s.windowId != null && await browser.windows.get(s.windowId).catch(() => null)) || await userWindow();
@@ -525,8 +567,7 @@ async function createTab(ctx) {
   if (win) {
     tab = await browser.tabs.create({ windowId: win.id, url: 'about:blank', active: false });
   } else {
-    const w = await browser.windows.create({ url: 'about:blank', focused: false });
-    tab = w.tabs[0];
+    tab = (await openWindow({ url: 'about:blank' })).tabs[0];
   }
   if (s.windowId !== tab.windowId) { s.windowId = tab.windowId; s.groupId = null; }
   await addToGroup(s, tab.id);
@@ -609,15 +650,17 @@ async function blockedFrames(tabId) {
 // Runs an op of content/agent.js (plus the given modules) in one frame. The agent re-checks the deny-list
 // against the frame's own location, so a redirect between check and injection cannot slip through; for
 // subframes the background also refuses frames below a blocked one.
-async function agent(ctx, tabId, op, args = [], { frameId = 0, files = [] } = {}) {
+async function agent(ctx, tabId, op, args = [], { frameId = 0, files = [], inject = true } = {}) {
   const target = { tabId, frameIds: [frameId] };
   ensureLive(ctx);
   if (frameId) {
     const why = (await blockedFrames(tabId)).out.get(frameId);
     if (why) throw new Error(`Blocked: ${why}`);
   }
-  await browser.scripting.executeScript({ target, files: ['policy.js', ...files, 'content/agent.js'] });
-  ensureLive(ctx); // a page dialog can hold the injection past the deadline
+  if (inject) {
+    await browser.scripting.executeScript({ target, files: ['policy.js', ...files, 'content/agent.js'] });
+    ensureLive(ctx); // a page dialog can hold the injection past the deadline
+  }
   const [r] = await browser.scripting.executeScript({
     target,
     func: (op, args, denyList, frameId) => globalThis.__cifAgent.run(op, args, denyList, frameId),
@@ -914,7 +957,11 @@ async function settle(ctx, tabId, frameId, t0) {
   }
   try {
     const cap = Math.max(300, SETTLE_MS - (Date.now() - t0));
-    for (const start = Date.now(); Date.now() - start < cap && await agent(ctx, tabId, 'busy', [200], { frameId, files: INPUT });) await sleep(40);
+    let inject = true; // once: the polls only ask the page
+    for (const start = Date.now(); Date.now() - start < cap && await agent(ctx, tabId, 'busy', [200], { frameId, files: INPUT, inject });) {
+      inject = false;
+      await sleep(40);
+    }
     return await agent(ctx, tabId, 'after', [], { frameId, files: INPUT });
   }
   catch (e) { if (/^(Cancelled|Blocked)/.test(e.message)) throw e; return null; }
@@ -961,6 +1008,7 @@ async function act(ctx, tab, { frameId = 0, at = null, to = null, kind, label },
   await agent(ctx, tab.id, 'before', [accept, accept ? input.dialog_text ?? null : null], { frameId, files: INPUT });
   const t0 = Date.now();
   actAt.set(tab.id, t0);
+  acting.set(tab.id, (acting.get(tab.id) ?? 0) + 1);
   let note, r;
   try {
     note = await run();
@@ -969,6 +1017,8 @@ async function act(ctx, tab, { frameId = 0, at = null, to = null, kind, label },
     // The dialog answer and the DOM watch belong to this action only.
     await browser.scripting.executeScript({ target: { tabId: tab.id, frameIds: [frameId] }, func: () => globalThis.__cifAgent?.run('reset', [], [], 0) }).catch(() => {});
     throw e;
+  } finally {
+    if (acting.get(tab.id) > 1) acting.set(tab.id, acting.get(tab.id) - 1); else acting.delete(tab.id);
   }
   const now = await browser.tabs.get(tab.id).catch(() => null);
   if (now) ctx.url = now.url;
@@ -1350,13 +1400,13 @@ const TOOLS = {
     const w = Math.round(Number(width)), h = Math.round(Number(height));
     if (!(w >= 200 && h >= 200 && w <= 10000 && h <= 10000)) throw new Error('width and height must be between 200 and 10000 pixels.');
     ensureLive(ctx);
-    // The user's own window keeps its size: the tab first moves to an unfocused window of its own.
+    // The user's own window keeps its size: the tab first moves to a window of its own, behind theirs. New
+    // tabs keep opening in the user's window.
     let moved = '';
     if ((await browser.tabs.query({ windowId: tab.windowId })).some((t) => !ctx.s.tabs.has(t.id))) {
-      const win = await browser.windows.create({ tabId: tab.id, focused: false });
-      tab.windowId = ctx.s.windowId = win.id;
-      ctx.s.groupId = null;
-      await addToGroup(ctx.s, tab.id);
+      const win = await openWindow({ tabId: tab.id });
+      tab.windowId = win.id;
+      await newGroup(win.id, tab.id).catch(() => {});
       moved = ". The tab was moved to a window of its own, so the user's window keeps its size";
     }
     await browser.windows.update(tab.windowId, { width: w, height: h, state: 'normal' });

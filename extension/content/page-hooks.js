@@ -3,7 +3,8 @@
 // read). The wrappers are exported into the page with exportFunction:
 // - alert/confirm/prompt are answered only inside an action window that the agent opens (around an action,
 //   or while navigate loads a page); at all other times the page's own dialogs work as usual;
-// - fetch/XHR started during an action window are counted, so the agent can wait for them;
+// - fetch/XHR started during an action window, and short timers set as it starts, are counted, so the agent
+//   can wait for them;
 // - console capture is switched on by the first read_console_messages call of a tab, like Chrome.
 // Installed in the top frame of session tabs at each commit, and in the frame of each action.
 // Page functions are always called through Reflect.apply of this world: the page's own apply could not
@@ -114,12 +115,33 @@ if (!globalThis.__cifHooks) {
     try { return Reflect.apply(orig, this, args); } catch (e) { done(); throw e; }
   });
 
+  // Short timers that the page sets as an action starts (debounce, delayed UI) count as in flight too: in a
+  // background tab they fire a second late, and the action's report waits for them. Later timers (loops,
+  // polling) do not, so a busy page cannot hold every action at its cap.
+  const timers = new Map(); // timer id -> done
+  wrap(page, 'setTimeout', (orig) => function setTimeout(fn, ms, ...rest) {
+    if (typeof fn !== 'function' || Number(ms) > 1000 || !answering() || Date.now() - policy.since > 300) {
+      return Reflect.apply(orig, page, [fn, ms, ...rest]);
+    }
+    const done = track();
+    let id;
+    const run = exportFunction((...args) => { timers.delete(id); done(); return Reflect.apply(fn, page, args); }, page);
+    id = Reflect.apply(orig, page, [run, ms, ...rest]);
+    timers.set(id, done);
+    return id;
+  });
+  wrap(page, 'clearTimeout', (orig) => function clearTimeout(id) {
+    timers.get(id)?.();
+    timers.delete(id);
+    return Reflect.apply(orig, page, [id]);
+  });
+
   globalThis.__cifHooks = {
     enableConsole,
     consoleOn: () => consoleOn,
     readConsole: () => buf.slice(),
     clearConsole: () => { buf.length = 0; },
-    open(accept, text, ms = 15000) { policy = { active: true, accept: Boolean(accept), text: text == null ? null : String(text), until: Date.now() + ms }; },
+    open(accept, text, ms = 15000) { policy = { active: true, accept: Boolean(accept), text: text == null ? null : String(text), until: Date.now() + ms, since: Date.now() }; },
     close() { policy = { active: false, accept: false, text: null, until: 0 }; },
     inflight: (since) => requests.filter((r) => r.t >= since).length,
     takeDialogs: () => dialogs.splice(0),

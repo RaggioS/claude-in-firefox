@@ -31,7 +31,7 @@ Tab context block, appended as its own text block after the main result:
 | tabs_create_mcp, group gone | error `This session's tab group no longer exists (tabs were closed). Call tabs_context_mcp with createIfEmpty: true to create a new one.` |
 | tabs_close_mcp | `Closed tab N. Group is now empty (auto-removed).` or `Closed tab N. K tab(s) remain.` + tab context |
 | navigate | `Navigated to URL`; `Navigated back to URL` / `Navigated forward to URL` |
-| navigate without tabId | as above, plus block: `\nTab context (from front-loaded tabs_context_mcp):\n{json}\nTabs in this group were opened for this task and are yours to clean up: close each with tabs_close_mcp once you no longer need it and before finishing, unless the user asked to see it or wants it kept open.` |
+| navigate without tabId | as above, plus block: `\nTab context (from front-loaded tabs_context_mcp):\n{json}\nTabs in this group were opened for this task and are yours to clean up: close each with tabs_close_mcp once you no longer need it and before finishing, unless the user asked to see it or wants it kept open.` (Firefox appends: ` When this Claude Code session ends, Firefox closes the tabs the user never opened: to leave one for the user, tell them to open it.`) |
 | computer screenshot | `Successfully captured screenshot (WxH, jpeg) - ID: ss_xxxxxxxxx`; with scale<1: `... - ID: ss_x — 0.5-scale view; coordinate frame: 1440x644.` |
 | computer zoom | `Successfully captured zoomed screenshot of region (x0,y0) to (x1,y1) - WxH pixels` |
 | left_click | `Clicked at (x, y)` / `Clicked on element ref_N` |
@@ -80,7 +80,7 @@ Chrome's own text always comes first; additions are appended so a model used to 
 | read_page `grep`, `ignore_selectors`; read_network_requests `include_headers` | headers are allow-listed, other values `[redacted]`, URL headers without query/fragment |
 | read_network_requests "none" note | `Network tracking starts when Claude starts working in the tab.` (deliberate: Firefox logs from session start) |
 | gif_creator `format: "webm"` | real-time video of the tab with the visible cursor |
-| tabs_context_mcp `createIfEmpty`, tabs_create_mcp | deliberate difference: the tab opens in the background of the user's current window, not in a new window; tabs the user never opened close when the session ends |
+| tabs_context_mcp `createIfEmpty`, tabs_create_mcp | deliberate difference: the tab opens in the background of the user's current window, not in a new window; tabs the user never opened close when Claude Code ends the session |
 | list_downloads | `Found N downloads:\n\n1. <path>\n   state: complete\n   size: N bytes\n   from: <url without query>` |
 
 gif_creator result texts (Chrome's exact wording not found in transcripts, ours):

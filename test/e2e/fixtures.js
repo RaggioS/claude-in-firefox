@@ -29,6 +29,7 @@ setInterval(() => { new Image().src = '/api/probe?d=' + encodeURIComponent(JSON.
 <p id="out"></p><iframe id="child" title="Child frame" src="http://localhost:8765/child" width="400" height="150"></iframe></main>`)],
   // Tells the fixture server when its tab goes away.
   '/bye': [{}, page('Bye fixture', `<h1>Bye</h1><script>addEventListener('pagehide', () => navigator.sendBeacon('/api/bye'));</script>`)],
+  '/bye-login': [{}, page('Bye login fixture', `<form><label>Password <input type="password"></label></form><script>addEventListener('pagehide', () => navigator.sendBeacon('/api/bye'));</script>`)],
   '/opener': [{}, page('Opener fixture', '<a id="pop" href="/plain" target="_blank" style="display:block;padding:40px">Open in a new tab</a>')],
   '/child': [{}, page('Child', '<button id="inner" onclick="this.textContent=\'inner clicked\'">Inner button</button>')],
   '/api/ping?x=1': [{ 'Content-Type': 'application/json' }, '{"ok":true}'],
@@ -43,6 +44,7 @@ setInterval(() => { new Image().src = '/api/probe?d=' + encodeURIComponent(JSON.
 <button onclick="document.getElementById('out').textContent = confirm('Delete this item?') ? 'deleted' : 'kept'">Delete item</button>
 <button onclick="document.getElementById('out').textContent = 'name:' + prompt('Your name?')">Ask name</button>
 <button onclick="alert('Hello from alert')">Say hello</button>
+<button onclick="setTimeout(() => { const b = document.createElement('button'); b.textContent = 'Timer button'; document.querySelector('main').append(b); }, 300)">Load later</button>
 <button onclick="fetch('/api/slow').then(() => { const b = document.createElement('button'); b.textContent = 'Loaded button'; const a = document.createElement('div'); a.setAttribute('role', 'alert'); a.textContent = 'Saved!'; document.querySelector('main').append(b, a); })">Load more</button>
 <a href="/file.txt" download>Download file</a> <a href="/login">Sign in</a>
 <p id="out"></p></main>`)],

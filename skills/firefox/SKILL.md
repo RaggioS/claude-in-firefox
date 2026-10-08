@@ -26,7 +26,9 @@ the same as Claude in Chrome (`mcp__claude-in-chrome__*`), so everything you kno
    tab and their tabs are never touched.
 3. Prefer `browser_batch` for any two or more predictable steps.
 4. Close every tab you opened with `tabs_close_mcp` before finishing, unless the user wants to see it.
-   Closing means closing the tab, never the browser.
+   When this Claude Code session ends, Firefox also closes the Claude tabs the user never opened; tabs the
+   user opened and tabs waiting for the user (login, CAPTCHA, payment) stay. So when you leave a tab for
+   the user, tell them to open it. Closing means closing the tab, never the browser.
 
 ## Working well
 

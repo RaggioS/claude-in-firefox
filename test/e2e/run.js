@@ -298,6 +298,9 @@ try {
     const more = /button "Load more" \[(ref_\d+)\]/.exec(tree)[1];
     const t = textOf(await mcp.call('computer', { action: 'left_click', ref: more, action_summary: 'Loads more items', tabId }));
     assert.match(t, /New on the page:\nbutton "Loaded button" \[ref_\d+\]\nalert "Saved!" \[ref_\d+\]/);
+    // Page timers of a background tab run at most once a second: the report still waits for them.
+    const later = /button "Load later" \[(ref_\d+)\]/.exec(tree)[1];
+    assert.match(textOf(await mcp.call('computer', { action: 'left_click', ref: later, tabId })), /New on the page:\nbutton "Timer button"/);
     const cursor = first(await mcp.call('javascript_tool', { action: 'javascript_exec', text: "document.querySelectorAll('[data-cif-ignore]').length", tabId }));
     assert.ok(Number(cursor) >= 2, 'indicator and cursor overlays are on the page');
   });
@@ -417,11 +420,6 @@ try {
     await mcp.call('tabs_close_mcp', { tabId: ids[0] });
   });
 
-  await step("resize_window never resizes the user's window", async () => {
-    const t = textOf(await mcp.call('resize_window', { tabId, width: 900, height: 700 }));
-    assert.match(t, new RegExp(`^Successfully resized window containing tab ${tabId} to 900x700 pixels. The tab was moved to a window of its own`));
-  });
-
   await step('parallel calls of one session are serialized', async () => {
     const rs = await Promise.all([mcp.call('tabs_create_mcp'), mcp.call('tabs_create_mcp')]);
     const ids = rs.map((r) => Number(/Tab ID: (\d+)/.exec(textOf(r))[1]));
@@ -445,10 +443,16 @@ try {
     await other.call('javascript_tool', { action: 'javascript_exec', text: 'window.focus()', tabId: t });
     const unseen = Number(/Tab ID: (\d+)/.exec(textOf(await other.call('tabs_create_mcp')))[1]);
     await other.call('navigate', { url: `${B}/bye`, tabId: unseen });
+    // A tab that waits for the user (login form) stays, although the user never opened it.
+    const waiting = Number(/Tab ID: (\d+)/.exec(textOf(await other.call('tabs_create_mcp')))[1]);
+    assert.match(textOf(await other.call('navigate', { url: `${B}/bye-login`, tabId: waiting })), /this page shows a login form/);
     const byes = Number(await (await fetch(`${B}/api/byes`)).text());
     other.proc.kill();
     assert.deepEqual(await until((p) => p.overlays === 0 && p.alert === 0), { overlays: 0, alert: 0 });
-    assert.equal(Number(await (await fetch(`${B}/api/byes`)).text()), byes + 1, 'the unseen tab is closed');
+    const byesNow = async () => Number(await (await fetch(`${B}/api/byes`)).text());
+    for (let i = 0; i < 20 && await byesNow() === byes; i++) await sleep(250);
+    await sleep(500); // a wrongly closed second tab would beacon too
+    assert.equal(await byesNow(), byes + 1, 'only the unseen tab is closed, not the one waiting for the user');
   });
 
   await step('second session is isolated from the first', async () => {
@@ -457,6 +461,12 @@ try {
     const r = await other.call('get_page_text', { tabId });
     assert.ok(r.isError);
     other.proc.kill();
+  });
+
+  // Last: it moves the main tab to a window of its own.
+  await step("resize_window never resizes the user's window", async () => {
+    const t = textOf(await mcp.call('resize_window', { tabId, width: 900, height: 700 }));
+    assert.match(t, new RegExp(`^Successfully resized window containing tab ${tabId} to 900x700 pixels. The tab was moved to a window of its own`));
   });
 
   mcp.proc.kill();

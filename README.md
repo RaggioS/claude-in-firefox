@@ -43,10 +43,12 @@ Claude Code ──stdio──▶ MCP server (one per session)
   and has **Pause** and **Stop** buttons.
 - Pause and Stop hold every session, including ones that start later, and Firefox restarts too. Stop also
   ends the sessions. Only **Resume** in the toolbar button lets Claude use Firefox again.
-- A session ends when Claude Code exits, after 15 minutes without activity, or when you press Stop. Tabs
-  you never opened are then closed. Tabs you looked at are ungrouped and returned to you, with Claude's
-  frame, cursor and page hooks removed. After Stop, all tabs stay open. Nothing runs in your tabs outside a
-  session.
+- A session ends when Claude Code exits or when you press Stop (a session without tabs also ends after 15
+  minutes without activity). When Claude Code exits, Claude's tabs you never opened are closed. Tabs you
+  opened, and tabs waiting for you (login, CAPTCHA, payment), are ungrouped and returned to you, with
+  Claude's frame, cursor and page hooks removed. After Stop, all tabs stay open. Tabs you open yourself
+  from a Claude tab (for example with a middle click) are yours, not Claude's. Nothing runs in your tabs
+  outside a session.
 
 ## Privacy and safety
 
