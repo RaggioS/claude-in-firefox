@@ -10,7 +10,8 @@ test('windows wrapper: UTF-8, % doubled, no %*, nothing printed, paths pinned', 
   const bat = wrapperScript(true, node, cif, 'C:\\Users\\Zoë 100%\\.claude-in-firefox');
   assert.equal(bat, [
     '@echo off',
-    '@chcp 65001>nul',
+    'setlocal DisableDelayedExpansion',
+    '@chcp 65001>nul 2>&1',
     'set "CIF_DIR=C:\\Users\\Zoë 100%%\\.claude-in-firefox"',
     '"C:\\Program Files\\nodejs\\node.exe" "C:\\Users\\Zoë 100%%\\plugin\\host\\cif.js" native-host',
     '',

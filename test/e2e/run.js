@@ -13,14 +13,16 @@ const win = process.platform === 'win32';
 // /tmp, not os.tmpdir(): socket paths must stay under the 104-byte limit of macOS. Windows uses a pipe.
 const cifDir = fs.mkdtempSync(win ? path.join(os.tmpdir(), 'cif-e2e-') : '/tmp/cif-e2e-');
 process.env.CIF_DIR = cifDir;
-const { ensureNativeManifest, manifestDir, findFirefox, nativeRegistration, setNativeRegistration } = await import('../../host/install.js');
+const { ensureNativeManifest, manifestDir, findFirefox, saveRegistration, restoreRegistration } = await import('../../host/install.js');
 const { listProfiles } = await import('../../host/paths.js');
 const { SHORTCUTS_DIR } = await import('../../host/shortcuts.js');
 const manifestFile = path.join(manifestDir(), 'claude_in_firefox.json');
 let userManifest = null;
 try { userManifest = fs.readFileSync(manifestFile, 'utf8'); } catch {}
-// On Windows Firefox finds the manifest through the registry, which the run points at its own manifest.
-const userRegistration = win ? nativeRegistration() : null;
+// On Windows Firefox finds the manifest through the registry, which the run points at its own manifest. The
+// user's key is saved with reg export (UTF-16 file, never round-tripped through text) and imported back.
+const regBackup = path.join(os.tmpdir(), `cif-e2e-registry-${process.pid}.reg`);
+const hadRegistration = win && saveRegistration(regBackup);
 
 const root = fileURLToPath(new URL('../..', import.meta.url));
 const B = 'http://127.0.0.1:8765';
@@ -519,7 +521,10 @@ try {
   await sleep(1000);
   fs.rmSync(downloadDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 500 });
   fs.rmSync(cifDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 500 });
-  if (win) setNativeRegistration(userRegistration);
+  if (win) {
+    restoreRegistration(hadRegistration ? regBackup : null);
+    fs.rmSync(regBackup, { force: true });
+  }
   if (userManifest == null) fs.rmSync(manifestFile, { force: true });
   else fs.writeFileSync(manifestFile, userManifest);
 }

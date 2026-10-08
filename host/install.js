@@ -42,7 +42,7 @@ const q = (s) => `'${s.replaceAll("'", "'\\''")}'`;
 export function wrapperScript(win, node, cifJs, cifDir) {
   if (win) {
     const e = (v) => v.replaceAll('%', '%%');
-    return ['@echo off', '@chcp 65001>nul', `set "CIF_DIR=${e(cifDir)}"`, `"${e(node)}" "${e(cifJs)}" native-host`, ''].join('\r\n');
+    return ['@echo off', 'setlocal DisableDelayedExpansion', '@chcp 65001>nul 2>&1', `set "CIF_DIR=${e(cifDir)}"`, `"${e(node)}" "${e(cifJs)}" native-host`, ''].join('\r\n');
   }
   const env = process.env.CIF_DIR ? `export CIF_DIR=${q(cifDir)}\n` : '';
   return `#!/bin/sh\n${env}exec ${q(node)} ${q(cifJs)} native-host "$@"\n`;
@@ -60,27 +60,35 @@ function writeIfChanged(file, content, mode) {
   return true;
 }
 
-// Windows registration: the default value of this key is the manifest path.
+// Windows registration: the default value of this key is the manifest path. HKCU\Software is shared by 32-bit
+// and 64-bit programs (learn.microsoft.com/en-us/windows/win32/winprog64/shared-registry-keys): one view.
+// reg.exe prints in the OEM code page, so nothing here decides on decoded text: questions go to reg itself.
 const REG_KEY = `HKCU\\Software\\Mozilla\\NativeMessagingHosts\\${HOST_NAME}`;
-const REG_WOW_KEY = `HKCU\\Software\\WOW6432Node\\Mozilla\\NativeMessagingHosts\\${HOST_NAME}`;
 const system32 = (exe) => path.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', exe);
-// The native registry view, also for a 32-bit Node on a 64-bit Windows (a 32-bit OS has no /reg:64).
-const NATIVE_VIEW = process.arch === 'ia32' && !process.env.PROCESSOR_ARCHITEW6432 ? [] : ['/reg:64'];
 const reg = (...args) => execFileSync(system32('reg.exe'), args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true });
 
-// Default value of a key, or null. "(Default)" is localized in reg's output, the REG_SZ type name is not.
-function regDefault(key, view = NATIVE_VIEW) {
-  try { return /\sREG_(?:EXPAND_)?SZ\s+(.+)$/m.exec(reg('query', key, '/ve', ...view))?.[1].trim() ?? null; } catch { return null; }
+// Default value of a key as a Windows path, or null (no key, no value, "(value not set)"...). For display and
+// App Paths only: a path with characters outside the OEM code page comes back garbled.
+function regPath(key) {
+  try { const v = /\sREG_(?:EXPAND_)?SZ\s+(.+)$/m.exec(reg('query', key, '/ve'))?.[1].trim(); return v && /^[a-zA-Z]:[\\/]/.test(v) ? v : null; } catch { return null; }
 }
 
-export const nativeRegistration = () => regDefault(REG_KEY);
-// A 32-bit entry that a 32-bit Firefox would read instead of the native one.
-export const staleRegistration = () => regDefault(REG_WOW_KEY);
+// Does the key hold exactly this manifest path? reg compares (case-insensitively); only its exit status is used.
+export function isRegistered(manifest) {
+  try { reg('query', REG_KEY, '/f', manifest, '/d', '/e', '/t', 'REG_SZ'); return true; } catch { return false; }
+}
 
-// manifest path = register it; null = remove the key.
-export function setNativeRegistration(manifest) {
-  if (manifest) reg('add', REG_KEY, '/ve', '/t', 'REG_SZ', '/d', manifest, '/f', ...NATIVE_VIEW);
-  else try { reg('delete', REG_KEY, '/f', ...NATIVE_VIEW); } catch {}
+const register = (manifest) => reg('add', REG_KEY, '/ve', '/t', 'REG_SZ', '/d', manifest, '/f');
+const unregister = () => { try { reg('delete', REG_KEY, '/f'); } catch {} };
+
+// Byte-safe backup of the key for the e2e run (reg export writes UTF-16): false when there is no key.
+export function saveRegistration(file) {
+  try { reg('export', REG_KEY, file, '/y'); return true; } catch { return false; }
+}
+// Puts the key back as saved in `file`, or removes it when there was none (file null).
+export function restoreRegistration(file) {
+  unregister();
+  if (file) reg('import', file);
 }
 
 // Without force, a newer live install keeps the host (an older plugin copy must not downgrade it).
@@ -98,12 +106,12 @@ export function ensureNativeManifest({ force = false } = {}) {
     allowed_extensions: [EXTENSION_ID],
   }, null, 2) + '\n';
   let changed = writeIfChanged(wrapperFile(), wrapper, 0o700) | writeIfChanged(manifestFile(), manifest, 0o644);
-  if (IS_WIN && nativeRegistration()?.toLowerCase() !== manifestFile().toLowerCase()) { setNativeRegistration(manifestFile()); changed = true; }
+  if (IS_WIN && !isRegistered(manifestFile())) { register(manifestFile()); changed = true; }
   return { changed: Boolean(changed), manifest: manifestFile(), wrapper: wrapperFile() };
 }
 
 export function uninstall() {
-  if (IS_WIN) setNativeRegistration(null);
+  if (IS_WIN && isRegistered(manifestFile())) unregister(); // a key that points elsewhere belongs to another install
   for (const f of [manifestFile(), wrapperFile()]) {
     try { fs.unlinkSync(f); } catch (e) { if (e.code !== 'ENOENT') throw e; }
   }
@@ -122,7 +130,7 @@ export function firefoxRunning() {
 export function findFirefox() {
   if (process.platform === 'darwin') return '/Applications/Firefox.app/Contents/MacOS/firefox';
   if (!IS_WIN) return 'firefox';
-  const apps = (hive) => regDefault(`${hive}\\Software\\Microsoft\\Windows\\CurrentVersion\\App Paths\\firefox.exe`, []);
+  const apps = (hive) => regPath(`${hive}\\Software\\Microsoft\\Windows\\CurrentVersion\\App Paths\\firefox.exe`);
   const env = process.env;
   return [apps('HKCU'), apps('HKLM'), ...[env.ProgramFiles, env['ProgramFiles(x86)'], env.LOCALAPPDATA].filter(Boolean).map((d) => path.join(d, 'Mozilla Firefox', 'firefox.exe'))]
     .map((c) => c?.replace(/^"|"$/g, '')).find((c) => c && fs.existsSync(c)) ?? null;
