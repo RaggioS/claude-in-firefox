@@ -2,13 +2,15 @@
 // Page-side agent (isolated world). Injected on demand, never registered: idle tabs carry no extension code.
 // Dispatches to its own ops and to the a11y/input modules when those were injected alongside.
 if (!globalThis.__cifAgent) {
+  const JS_MAX = 60000; // javascript_tool output kept inline (Claude Code keeps up to 60,000 characters)
+  const cap = (s) => (s.length > JS_MAX ? `${s.slice(0, JS_MAX)}\n[OUTPUT TRUNCATED: Exceeded ${JS_MAX} character limit]` : s);
   function serialize(v) {
     if (v === undefined) return 'undefined';
     if (v === null || typeof v !== 'object') return typeof v === 'string' ? v : String(v);
-    if (typeof v.nodeType === 'number') return (v.outerHTML ?? v.textContent ?? String(v)).slice(0, 20000);
+    if (typeof v.nodeType === 'number') return (v.outerHTML ?? v.textContent ?? String(v));
     try {
       const json = window.wrappedJSObject.JSON.stringify(v, null, 2);
-      if (json !== undefined) return json.length > 50000 ? json.slice(0, 50000) + '\n[Truncated]' : json;
+      if (json !== undefined) return json;
     } catch {}
     return String(v);
   }
@@ -54,11 +56,15 @@ if (!globalThis.__cifAgent) {
       return { all, visible };
     },
 
-    // Same shape as Claude in Chrome: main content element's rendered text.
+    // Same shape as Claude in Chrome: main content element's rendered text; all of <body> when that has almost
+    // no text (fellBack).
     pageText() {
-      const el = document.querySelector('main, [role="main"]') ?? (document.querySelectorAll('article').length === 1 ? document.querySelector('article') : null) ?? document.body;
-      const text = (el?.innerText ?? '').replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
-      return { title: document.title, url: location.href, source: `<${(el?.tagName ?? 'body').toLowerCase()}>`, text };
+      let el = document.querySelector('main, [role="main"]') ?? (document.querySelectorAll('article').length === 1 ? document.querySelector('article') : null) ?? document.body;
+      const clean = (e) => (e?.innerText ?? '').replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
+      let text = clean(el);
+      let fellBack = false;
+      if (text.length < 10 && el !== document.body && document.body) { fellBack = true; el = document.body; text = clean(el); }
+      return { title: document.title, url: location.href, source: `<${(el?.tagName ?? 'body').toLowerCase()}>`, fellBack, text };
     },
 
     // window.eval (the Xray, not the page's own possibly overridden eval) runs the code in the page's
@@ -67,7 +73,7 @@ if (!globalThis.__cifAgent) {
     async evaluate(code) {
       try { window.eval('0'); }
       catch { return { error: "JavaScript execution error: this page's Content Security Policy blocks JavaScript evaluation. Use read_page, find, get_page_text or computer instead." }; }
-      try { return { value: serialize(await settle(window.eval(code))) }; }
+      try { return { value: cap(serialize(await settle(window.eval(code)))) }; }
       catch (e) { return { error: `JavaScript execution error: ${errorText(e)}` }; }
     },
 

@@ -5,7 +5,7 @@ import path from 'node:path';
 import { TOOLS, INSTRUCTIONS } from './tools.js';
 import crypto from 'node:crypto';
 import { BrowserClient, liveProfiles } from './client.js';
-import { readUploads } from './files.js';
+import { readUploads, projectName } from './files.js';
 import { replCode } from './rewrite.js';
 import { lineDecoder } from './framing.js';
 import { CIF_DIR } from './paths.js';
@@ -133,7 +133,7 @@ export function createServer(client = new BrowserClient()) {
       await ensureBrowser();
       // Data only this host may supply (file bytes) travels in `host`, never in the model's input, also for
       // browser_batch items: the extension reads nothing host-like from input.
-      const host = {};
+      const host = { project: projectName() };
       const items = name === 'browser_batch' && Array.isArray(input.actions) ? input.actions : [{ name, input }];
       for (const [i, a] of items.entries()) {
         if (a?.name !== 'file_upload') continue;

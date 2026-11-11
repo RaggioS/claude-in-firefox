@@ -236,7 +236,7 @@ if (!globalThis.__cifA11y) {
       if (!el) return null;
       el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
       const b = el.getBoundingClientRect();
-      return { x: b.left + b.width / 2, y: b.top + b.height / 2 };
+      return { x: b.left + b.width / 2, y: b.top + b.height / 2, shown: b.width > 0 && b.height > 0 && el.getClientRects().length > 0 };
     },
   };
 }

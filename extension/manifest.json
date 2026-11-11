@@ -20,6 +20,9 @@
   "background": {
     "scripts": [
       "policy.js",
+      "keys.js",
+      "privacy.js",
+      "labels.js",
       "vendor/gifenc.js",
       "background.js",
       "recorder.js"

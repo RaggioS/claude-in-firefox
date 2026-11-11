@@ -87,6 +87,13 @@ export function uploadRoots(cwd = process.cwd()) {
     .filter((r) => r && !within(r, home));
 }
 
+// Name of the session's working folder for the tab group title; '' for the home folder or a drive root.
+export function projectName(cwd = process.cwd()) {
+  const dir = real(cwd) ?? cwd;
+  if (dir === real(os.homedir()) || dir === path.parse(dir).root) return '';
+  return path.basename(dir);
+}
+
 // Returns [{ name, type, data: Buffer }] or throws with the reason.
 export function readUploads(paths, roots = uploadRoots()) {
   if (!Array.isArray(paths) || !paths.length) throw new Error('paths must be a non-empty array of absolute file paths.');
