@@ -59,7 +59,8 @@ async function ensureBrowser() {
   }
 }
 
-// Writes the images the extension marked with `save` (save_to_disk) and strips the marker.
+// Writes the PNGs the extension marked with `save` (save_to_disk) and takes them out of the result: the model
+// gets their paths, not the bytes.
 function saveImages(content) {
   if (!content.some((c) => c.type === 'image' && c.save)) return [];
   const dir = path.join(CIF_DIR, 'screenshots');
@@ -69,13 +70,12 @@ function saveImages(content) {
     try { if (Date.now() - fs.statSync(file).mtimeMs > SCREENSHOT_TTL_MS) fs.unlinkSync(file); } catch {}
   }
   const saved = [];
-  for (const c of content) {
-    if (c.type !== 'image' || !c.save) continue;
-    delete c.save;
-    const file = path.join(dir, `screenshot-${Date.now()}-${saved.length}.${c.mimeType === 'image/png' ? 'png' : 'jpg'}`);
+  for (const c of content.filter((x) => x.type === 'image' && x.save)) {
+    const file = path.join(dir, `screenshot-${Date.now()}-${saved.length}.png`);
     fs.writeFileSync(file, Buffer.from(c.data, 'base64'), { mode: 0o600 });
     saved.push(file);
   }
+  content.splice(0, content.length, ...content.filter((x) => !(x.type === 'image' && x.save)));
   return saved;
 }
 

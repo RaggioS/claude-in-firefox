@@ -171,6 +171,31 @@ try {
     assert.ok(r.content.some((c) => c.type === 'image'));
   });
 
+  // Claude in Chrome writes no file (anthropics/claude-code#97428): here the path comes back and holds a real PNG.
+  await step('save_to_disk writes a real PNG for screenshot, zoom and browser_batch', async () => {
+    const png = (r, want) => {
+      const t = textOf(r);
+      const files = [...t.matchAll(/^Saved to (.+\.png)$/gm)].map((m) => m[1]);
+      assert.equal(files.length, want, t);
+      assert.ok(r.content.filter((c) => c.type === 'image').every((c) => c.mimeType === 'image/jpeg' && !c.save), 'the model gets its JPEG, not the saved bytes');
+      return files.map((f) => {
+        assert.ok(f.startsWith(path.join(cifDir, 'screenshots')), f);
+        const b = fs.readFileSync(f);
+        assert.equal(b.subarray(0, 8).toString('hex'), '89504e470d0a1a0a', `${f} is a PNG`);
+        assert.ok(b.length > 500, `${f} has pixels`);
+        return { w: b.readUInt32BE(16), h: b.readUInt32BE(20) };
+      });
+    };
+    const shot = await mcp.call('computer', { action: 'screenshot', save_to_disk: true, tabId });
+    const [, W, H] = /\((\d+)x(\d+), jpeg\)/.exec(textOf(shot));
+    const [s1] = png(shot, 1);
+    assert.ok(Math.abs(s1.w - W) <= 2 && Math.abs(s1.h - H) <= 2, `png ${s1.w}x${s1.h} against ${W}x${H}`);
+    const [z] = png(await mcp.call('computer', { action: 'zoom', region: [0, 0, 200, 100], save_to_disk: true, tabId }), 1);
+    assert.ok(z.w > 0 && z.h > 0);
+    png(await mcp.call('browser_batch', { actions: [{ name: 'computer', input: { action: 'screenshot', save_to_disk: true, tabId } }] }), 1);
+    assert.equal([...textOf(await mcp.call('computer', { action: 'screenshot', tabId })).matchAll(/Saved to/g)].length, 0, 'nothing is saved unless asked');
+  });
+
   await step('Chrome 1.0.106: key parsing and errors', async () => {
     const key = async (text) => mcp.call('computer', { action: 'key', text, tabId });
     const err = async (text, re) => { const r = await key(text); assert.ok(r.isError, text); assert.match(first(r), re, text); };

@@ -64,8 +64,10 @@ const downloads = new Map(); // download id -> sid, for downloads started by ses
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const textBlock = (t) => ({ type: 'text', text: t });
-// `save` asks the MCP side to write the image to disk (save_to_disk); it strips the field before replying.
-const imageBlock = (data, save) => ({ type: 'image', mimeType: 'image/jpeg', data, ...(save ? { save: true } : {}) });
+const imageBlock = (data) => ({ type: 'image', mimeType: 'image/jpeg', data });
+// save_to_disk: a lossless PNG of the same view that only the MCP side sees. It writes the file, names it in the
+// result and drops the block, so the model gets the path and not the bytes twice.
+const savedBlock = (data) => ({ type: 'image', mimeType: 'image/png', data, save: true });
 
 // ---------- native host link ----------
 
@@ -1463,12 +1465,15 @@ const TOOLS = {
       case 'screenshot': {
         const scale = clampScale(input.scale);
         const shot = await screenshot(ctx, tab, scale);
-        const copied = input.copy_to_clipboard ? await copyToClipboard(ctx, tab, { scale: ctx.s.frame.get(tab.id) * scale }) : '';
-        return { text: shot.text + copied, images: [shot.data], context: 'executed' };
+        const view = { scale: ctx.s.frame.get(tab.id) * scale };
+        const copied = input.copy_to_clipboard ? await copyToClipboard(ctx, tab, view) : '';
+        const saved = input.save_to_disk ? [await capture(ctx, tab.id, { ...view, format: 'png' })] : [];
+        return { text: shot.text + copied, images: [shot.data], saved, context: 'executed' };
       }
       case 'zoom': {
         const r = await zoom(ctx, tab, input.region, clampScale(input.scale));
         if (input.copy_to_clipboard) r.text += await copyToClipboard(ctx, tab, r.capture);
+        if (input.save_to_disk) r.saved = [await capture(ctx, tab.id, { ...r.capture, format: 'png' })];
         return r;
       }
       case 'left_click': case 'right_click': case 'double_click': case 'triple_click': {
@@ -1758,9 +1763,10 @@ const TOOLS = {
         pushText(content, `[${label}] ${r.text}`);
         for (const data of r.images ?? []) {
           imageBytes += data.length;
-          content.push(imageBytes <= IMAGE_BUDGET ? imageBlock(data, input.save_to_disk)
+          content.push(imageBytes <= IMAGE_BUDGET ? imageBlock(data)
             : textBlock('[Image left out: this batch already returns too many images. Take this screenshot in a separate call.]'));
         }
+        for (const data of r.saved ?? []) content.push(savedBlock(data));
         for (const t of r.extra ?? []) pushText(content, t);
       } catch (e) {
         pushText(content, `[${label}] Error: ${e.message}`);
@@ -1855,7 +1861,8 @@ async function runTool(ctx, name, input, host = {}) {
   if (r.content) return { ...r, content: [...r.content, ...late] };
   const content = [textBlock(r.text)];
   if (r.context !== 'none') content.push(textBlock(await tabContext(ctx.s, r.context === 'executed' ? ctx.tabId : null)));
-  for (const data of r.images ?? []) content.push(imageBlock(data, input.save_to_disk));
+  for (const data of r.images ?? []) content.push(imageBlock(data));
+  for (const data of r.saved ?? []) content.push(savedBlock(data));
   if (r.nudge) content.push(textBlock(NUDGE));
   for (const t of r.extra ?? []) content.push(textBlock(t));
   content.push(...late);
