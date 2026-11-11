@@ -1562,21 +1562,6 @@ const TOOLS = {
     return { text: `Dropped image ${name} (${size}) ${p.label}`, context: 'executed' };
   },
 
-  async shortcuts_list(ctx, { tabId }, { host = {} } = {}) {
-    await requireTab(ctx, tabId);
-    const list = (host.shortcuts ?? []).map(({ id, command, description, isWorkflow }) => ({ id, command, description, isWorkflow }));
-    if (!list.length) return { text: 'No shortcuts found. Save a shortcut as a Markdown file in ~/.claude-in-firefox/shortcuts/<command>.md (optional front matter line "description: ...").', context: 'executed' };
-    return { text: JSON.stringify({ shortcuts: list }, null, 2), context: 'executed' };
-  },
-
-  async shortcuts_execute(ctx, { tabId, command, shortcutId }, { host = {} } = {}) {
-    const tab = await requireTab(ctx, tabId);
-    const want = String(command ?? shortcutId ?? '').replace(/^\//, '');
-    const sc = (host.shortcuts ?? []).find((x) => x.command === want || x.id === want);
-    if (!sc) throw new Error(`Shortcut "${want}" not found. Call shortcuts_list to see the available shortcuts.`);
-    return { text: `Shortcut /${sc.command} for tab ${tab.id} (${tab.url}). These are the user's saved instructions for this tab: carry them out now with the browser tools.\n\n${sc.prompt}`, context: 'executed' };
-  },
-
   async list_downloads(ctx, { limit = 10 }) {
     const n = Math.min(Math.max(Math.trunc(Number(limit)) || 10, 1), 50);
     const mine = [...downloads].filter(([, sid]) => sid === ctx.sid).map(([id]) => id).slice(-n).reverse();
@@ -1599,7 +1584,7 @@ const TOOLS = {
       const label = name === 'computer' ? `computer:${input.action}` : name;
       try {
         if (name === 'browser_batch') throw new Error('browser_batch cannot be nested.');
-        const r = await runOne(ctx, name, input, { batched: true, host: { shortcuts: host.shortcuts, files: host.items?.[i]?.files } });
+        const r = await runOne(ctx, name, input, { batched: true, host: { files: host.items?.[i]?.files } });
         if (ctx.tabId != null) last = ctx.tabId;
         pushText(content, `[${label}] ${r.text}`);
         for (const data of r.images ?? []) {
@@ -1681,7 +1666,7 @@ async function runOne(ctx, name, input, opts) {
   }
 }
 
-// `host` carries what only the MCP host may supply (file bytes, saved shortcuts), outside the model's input.
+// `host` carries what only the MCP host may supply (file bytes), outside the model's input.
 async function runTool(ctx, name, input, host = {}) {
   const { sid } = ctx;
   if (cancelled.has(ctx.key)) throw new Error('Cancelled: the call timed out while waiting for the previous one.');

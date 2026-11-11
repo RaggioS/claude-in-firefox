@@ -6,7 +6,6 @@ import { TOOLS, INSTRUCTIONS } from './tools.js';
 import crypto from 'node:crypto';
 import { BrowserClient, liveProfiles } from './client.js';
 import { readUploads } from './files.js';
-import { listShortcuts } from './shortcuts.js';
 import { replCode } from './rewrite.js';
 import { lineDecoder } from './framing.js';
 import { CIF_DIR } from './paths.js';
@@ -132,11 +131,10 @@ export function createServer(client = new BrowserClient()) {
     }
     try {
       await ensureBrowser();
-      // Data only this host may supply (file bytes, the user's saved shortcuts) travels in `host`, never in
-      // the model's input, also for browser_batch items: the extension reads nothing host-like from input.
+      // Data only this host may supply (file bytes) travels in `host`, never in the model's input, also for
+      // browser_batch items: the extension reads nothing host-like from input.
       const host = {};
       const items = name === 'browser_batch' && Array.isArray(input.actions) ? input.actions : [{ name, input }];
-      if (items.some((a) => a?.name === 'shortcuts_list' || a?.name === 'shortcuts_execute')) host.shortcuts = listShortcuts();
       for (const [i, a] of items.entries()) {
         if (a?.name !== 'file_upload') continue;
         const files = await stashFiles(client, readUploads(a.input?.paths));

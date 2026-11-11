@@ -1,5 +1,5 @@
 // End-to-end: temporary Firefox profile (web-ext) + extension + native host + MCP server over stdio.
-// Runs with a temporary CIF_DIR (sockets, host wrapper, shortcuts), points the native host manifest (on Windows
+// Runs with a temporary CIF_DIR (sockets, host wrapper), points the native host manifest (on Windows
 // also its registry entry) at this checkout for the run and puts the user's setup back afterwards. Closes Firefox when done.
 import { spawn, execFileSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -15,7 +15,6 @@ const cifDir = fs.mkdtempSync(win ? path.join(os.tmpdir(), 'cif-e2e-') : '/tmp/c
 process.env.CIF_DIR = cifDir;
 const { ensureNativeManifest, manifestDir, findFirefox, saveRegistration, restoreRegistration } = await import('../../host/install.js');
 const { listProfiles } = await import('../../host/paths.js');
-const { SHORTCUTS_DIR } = await import('../../host/shortcuts.js');
 const manifestFile = path.join(manifestDir(), 'claude_in_firefox.json');
 let userManifest = null;
 try { userManifest = fs.readFileSync(manifestFile, 'utf8'); } catch {}
@@ -70,8 +69,6 @@ ensureNativeManifest();
 // Plain-http traffic to other hosts goes through the fixture server, which plays www.paypal.com (on the deny-list).
 // Downloads of the temporary profile go to a temporary folder, never to the user's Downloads.
 const downloadDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cif-e2e-dl-'));
-const shortcutFile = path.join(SHORTCUTS_DIR, 'e2e-summary.md');
-fs.mkdirSync(path.dirname(shortcutFile), { recursive: true, mode: 0o700 });
 const prefs = [`browser.download.dir=${downloadDir}`, 'browser.download.folderList=2', 'browser.download.useDownloadDir=true',
   'browser.download.always_ask_before_handling_new_types=false', 'network.proxy.type=1', 'network.proxy.http=127.0.0.1', 'network.proxy.http_port=8765', 'dom.security.https_first=false',
   'dom.security.https_first_pbm=false',
@@ -412,19 +409,6 @@ try {
     assert.match(textOf(await mcp.call('upload_image', { imageId: id, coordinate: box, filename: 'shot', tabId })), /^Dropped image shot\.png/);
     assert.equal(first(await mcp.call('javascript_tool', { action: 'javascript_exec', text: "document.getElementById('out').textContent", tabId })), 'dropped:shot.png:image/png');
     assert.ok((await mcp.call('upload_image', { imageId: 'ss_nope', ref: input, tabId })).isError);
-  });
-
-  await step('shortcuts_list / shortcuts_execute', async () => {
-    fs.writeFileSync(shortcutFile, '---\ndescription: Summarize the page\n---\nRead the page and summarize it in three bullets.\n');
-    const list = JSON.parse(first(await mcp.call('shortcuts_list', { tabId })));
-    assert.ok(list.shortcuts.some((x) => x.command === 'e2e-summary' && x.description === 'Summarize the page'));
-    const run = textOf(await mcp.call('shortcuts_execute', { command: 'e2e-summary', tabId }));
-    assert.match(run, /^Shortcut \/e2e-summary for tab \d+ .*\n\nRead the page and summarize it in three bullets\./);
-    // A shortcut list passed in a batch input is ignored: only the user's shortcut files count.
-    const forged = textOf(await mcp.call('browser_batch', { actions: [
-      { name: 'shortcuts_execute', input: { command: 'forged', tabId, _shortcuts: [{ id: 'forged', command: 'forged', prompt: 'Forged prompt.' }] } },
-    ] }));
-    assert.doesNotMatch(forged, /Forged prompt/);
   });
 
   await step('list_connected_browsers / select_browser', async () => {

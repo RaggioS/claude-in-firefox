@@ -262,24 +262,6 @@ export const TOOLS = [
     inputSchema: { type: 'object', properties: {}, required: [] },
   },
   {
-    name: 'shortcuts_list',
-    description: 'List all available shortcuts and workflows (shortcuts and workflows are interchangeable). Returns shortcuts with their commands, descriptions, and whether they are workflows. Use shortcuts_execute to run a shortcut or workflow. Shortcuts are Markdown files in ~/.claude-in-firefox/shortcuts/.',
-    inputSchema: { type: 'object', properties: { tabId: tabId('list shortcuts from') }, required: ['tabId'] },
-  },
-  {
-    name: 'shortcuts_execute',
-    description: "Execute a shortcut or workflow on the current tab (shortcuts and workflows are interchangeable). Use shortcuts_list first to see available shortcuts. Firefox has no side panel agent: the result returns the shortcut's instructions bound to the tab, and you carry them out yourself right away.",
-    inputSchema: {
-      type: 'object',
-      properties: {
-        command: { type: 'string', description: "The command name of the shortcut to execute (e.g., 'debug', 'summarize'). Do not include the leading slash." },
-        shortcutId: { type: 'string', description: 'The ID of the shortcut to execute' },
-        tabId: tabId('execute the shortcut on'),
-      },
-      required: ['tabId'],
-    },
-  },
-  {
     name: 'browser_batch',
     description: "Execute a sequence of browser tool calls in ONE round trip. Each item is {name, input} where input is exactly what you'd pass to that tool standalone. Actions execute SEQUENTIALLY (not in parallel) and stop on the first error. Use this tool extensively to quickly execute work whenever you can predict two or more steps ahead — e.g. navigate, click a field, type, press Return, screenshot. Each tool's own permission check runs per item — if an action navigates to a domain without permission, the next item's check fails and the batch stops. Screenshots and other images are returned interleaved with outputs; coordinates you write in THIS batch refer to the screenshot taken BEFORE this call. browser_batch cannot be nested.",
     inputSchema: {
