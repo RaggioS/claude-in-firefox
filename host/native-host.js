@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import net from 'node:net';
 import { randomUUID } from 'node:crypto';
 import { encodeNative, nativeDecoder, encodeLine, lineDecoder } from './framing.js';
-import { ensureDir, socketPath, metaPath, pipeName, IS_WIN, PROFILE_ID_RE } from './paths.js';
+import { ensureDir, socketPath, metaPath, pipeName, IS_WIN, PROFILE_ID_RE, computerName, profileName } from './paths.js';
 import { NONCE_RE, newSecret, newNonce, proof, proofMatches } from './auth.js';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -123,7 +123,7 @@ export function runNativeHost({ stdin = process.stdin, stdout = process.stdout, 
       ino = fs.statSync(sock).ino;
     }
     fs.writeFileSync(metaPath(profileId), JSON.stringify({
-      label: String(hello.label ?? 'Firefox').slice(0, 60), version: String(hello.version ?? '').slice(0, 20), pid: process.pid, startedAt: Date.now(),
+      label: String(hello.label ?? 'Firefox').slice(0, 60), version: String(hello.version ?? '').slice(0, 20), computer: computerName().slice(0, 60), profile: profileName().slice(0, 60), pid: process.pid, startedAt: Date.now(),
       ...(pipe && { pipe }), ...(secret && { secret }),
     }), { mode: 0o600 });
     toExtension({ type: 'ready' });

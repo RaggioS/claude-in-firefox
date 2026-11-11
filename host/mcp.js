@@ -5,11 +5,10 @@ import path from 'node:path';
 import { TOOLS, INSTRUCTIONS } from './tools.js';
 import crypto from 'node:crypto';
 import { BrowserClient, liveProfiles } from './client.js';
-import { readUploads } from './files.js';
-import { listShortcuts } from './shortcuts.js';
+import { readUploads, projectName } from './files.js';
 import { replCode } from './rewrite.js';
 import { lineDecoder } from './framing.js';
-import { CIF_DIR } from './paths.js';
+import { CIF_DIR, browserName } from './paths.js';
 import { ensureNativeManifest, firefoxRunning, launchFirefox, packagedXpi, newer } from './install.js';
 
 const VERSION = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url))).version;
@@ -60,23 +59,31 @@ async function ensureBrowser() {
   }
 }
 
-// Writes the images the extension marked with `save` (save_to_disk) and strips the marker.
-function saveImages(content) {
-  if (!content.some((c) => c.type === 'image' && c.save)) return [];
-  const dir = path.join(CIF_DIR, 'screenshots');
-  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-  for (const f of fs.readdirSync(dir)) {
-    const file = path.join(dir, f);
+const SCREENSHOT_DIR = path.join(CIF_DIR, 'screenshots');
+
+// Screenshots saved with save_to_disk expire after a day; run at server start and before each save.
+function pruneScreenshots() {
+  let files = [];
+  try { files = fs.readdirSync(SCREENSHOT_DIR); } catch { return; }
+  for (const f of files) {
+    const file = path.join(SCREENSHOT_DIR, f);
     try { if (Date.now() - fs.statSync(file).mtimeMs > SCREENSHOT_TTL_MS) fs.unlinkSync(file); } catch {}
   }
+}
+
+// Writes the PNGs the extension marked with `save` (save_to_disk) and takes them out of the result: the model
+// gets their paths, not the bytes. Random names and 'wx': two sessions never write the same file.
+function saveImages(content) {
+  if (!content.some((c) => c.type === 'image' && c.save)) return [];
+  fs.mkdirSync(SCREENSHOT_DIR, { recursive: true, mode: 0o700 });
+  pruneScreenshots();
   const saved = [];
-  for (const c of content) {
-    if (c.type !== 'image' || !c.save) continue;
-    delete c.save;
-    const file = path.join(dir, `screenshot-${Date.now()}-${saved.length}.${c.mimeType === 'image/png' ? 'png' : 'jpg'}`);
-    fs.writeFileSync(file, Buffer.from(c.data, 'base64'), { mode: 0o600 });
+  for (const c of content.filter((x) => x.type === 'image' && x.save)) {
+    const file = path.join(SCREENSHOT_DIR, `screenshot-${crypto.randomUUID()}.png`);
+    fs.writeFileSync(file, Buffer.from(c.data, 'base64'), { mode: 0o600, flag: 'wx' });
     saved.push(file);
   }
+  content.splice(0, content.length, ...content.filter((x) => !(x.type === 'image' && x.save)));
   return saved;
 }
 
@@ -104,7 +111,7 @@ export function createServer(client = new BrowserClient()) {
   async function browsers(name, input) {
     if (name === 'list_connected_browsers') {
       const live = await liveProfiles();
-      const list = live.map((p) => ({ deviceId: p.profileId, name: p.label, platform: PLATFORM, isLocal: true, onThisComputer: true,
+      const list = live.map((p) => ({ deviceId: p.profileId, name: browserName(p), osPlatform: PLATFORM, isLocal: true, onThisComputer: true,
         ...(client.profileId ? { inUse: p.profileId === client.profileId } : {}) }));
       return text(JSON.stringify({ browsers: list }));
     }
@@ -112,7 +119,7 @@ export function createServer(client = new BrowserClient()) {
       const p = (await liveProfiles()).find((x) => x.profileId === input.deviceId);
       if (!p) return fail(`No connected browser has deviceId "${input.deviceId}". Call list_connected_browsers for the current list.`);
       client.select(p.profileId);
-      return text(`Selected browser "${p.label}" (${p.profileId}). Browser tools now use this browser.`);
+      return text(`Selected browser "${browserName(p)}" (${p.profileId}). Browser tools now use this browser.`);
     }
     const p = await client.pair();
     client.select(p.profileId);
@@ -132,11 +139,10 @@ export function createServer(client = new BrowserClient()) {
     }
     try {
       await ensureBrowser();
-      // Data only this host may supply (file bytes, the user's saved shortcuts) travels in `host`, never in
-      // the model's input, also for browser_batch items: the extension reads nothing host-like from input.
-      const host = {};
+      // Data only this host may supply (file bytes) travels in `host`, never in the model's input, also for
+      // browser_batch items: the extension reads nothing host-like from input.
+      const host = { project: projectName() };
       const items = name === 'browser_batch' && Array.isArray(input.actions) ? input.actions : [{ name, input }];
-      if (items.some((a) => a?.name === 'shortcuts_list' || a?.name === 'shortcuts_execute')) host.shortcuts = listShortcuts();
       for (const [i, a] of items.entries()) {
         if (a?.name !== 'file_upload') continue;
         const files = await stashFiles(client, readUploads(a.input?.paths));
@@ -177,6 +183,7 @@ export function createServer(client = new BrowserClient()) {
 
 export function runMcp({ stdin = process.stdin, stdout = process.stdout } = {}) {
   try { ensureNativeManifest(); } catch (e) { process.stderr.write(`claude-in-firefox: ${e.message}\n`); }
+  pruneScreenshots();
   const client = new BrowserClient();
   const { handle } = createServer(client);
   const send = (obj) => stdout.write(JSON.stringify(obj) + '\n');

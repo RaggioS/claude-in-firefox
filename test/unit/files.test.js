@@ -6,7 +6,6 @@ import { execFileSync } from 'node:child_process';
 import path from 'node:path';
 import { readUploads, uploadRoots, winPathError, linkError } from '../../host/files.js';
 import { IS_WIN, within, outsideProfile } from '../../host/paths.js';
-import { listShortcuts } from '../../host/shortcuts.js';
 
 const tmp = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'cif-files-')));
 test.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
@@ -116,8 +115,14 @@ test('windows: the cif folder must be inside the user profile', () => {
   assert.equal(outsideProfile('/tmp/cif', '/home/me', false), false, 'only Windows has the rule');
 });
 
-test('shortcuts: front matter description and prompt', () => {
-  fs.writeFileSync(path.join(tmp, 'sum.md'), '---\ndescription: Summarize\n---\nDo it.\n');
-  fs.writeFileSync(path.join(tmp, 'bad name.md'), 'x');
-  assert.deepEqual(listShortcuts(tmp), [{ id: 'sum', command: 'sum', description: 'Summarize', prompt: 'Do it.', isWorkflow: false }]);
+test('legacy shortcuts folder: removed when empty, kept when it holds files', async () => {
+  const { removeLegacyShortcutsDir } = await import('../../host/install.js');
+  const dir = fs.mkdtempSync(path.join(tmp, 'legacy-'));
+  fs.mkdirSync(path.join(dir, 'shortcuts'));
+  removeLegacyShortcutsDir(dir);
+  assert.equal(fs.existsSync(path.join(dir, 'shortcuts')), false);
+  fs.mkdirSync(path.join(dir, 'shortcuts'));
+  fs.writeFileSync(path.join(dir, 'shortcuts', 'mine.md'), 'x');
+  removeLegacyShortcutsDir(dir);
+  assert.equal(fs.existsSync(path.join(dir, 'shortcuts', 'mine.md')), true);
 });

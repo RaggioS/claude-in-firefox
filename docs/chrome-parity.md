@@ -1,7 +1,11 @@
 # Claude in Chrome output parity
 
-Exact result formats of Claude in Chrome, taken from real tool results (Claude Code transcripts, 2026-09/10).
+Exact result formats of Claude in Chrome, taken from real tool results (Claude Code transcripts, 2026-09/10) and,
+since 0.3.0, from the extension itself.
+**Target: Claude in Chrome extension 1.0.106, Claude Code 2.1.322, checked 2026-11-11.**
 claude-in-firefox must produce the same text so that switching browsers changes nothing for the model.
+Tool surface: 21 tools. `shortcuts_list` and `shortcuts_execute` were removed in 0.3.0, as Claude Code 2.1.319 and
+Claude Desktop 4.16336.0 removed them from Chrome's tool surface (2026-11-06).
 `|` below separates content blocks of one result.
 
 ## Common parts
@@ -27,19 +31,23 @@ Tab context block, appended as its own text block after the main result:
 | Tool / action | Result text |
 |---|---|
 | tabs_context_mcp | `{"availableTabs":[{"tabId":1,"title":"New Tab","url":"..."}],"tabGroupId":2}` + tab context (no "Executed on") |
-| tabs_create_mcp | `Created new tab. Tab ID: N` + tab context with `Executed on tabId: N` |
+| tabs_create_mcp | `Created new tab. Tab ID: N` + tab context with `Executed on tabId: N`; with `url` (Firefox addition): `Created new tab. Tab ID: N\nNavigated to URL` |
 | tabs_create_mcp, group gone | error `This session's tab group no longer exists (tabs were closed). Call tabs_context_mcp with createIfEmpty: true to create a new one.` |
 | tabs_close_mcp | `Closed tab N. Group is now empty (auto-removed).` or `Closed tab N. K tab(s) remain.` + tab context |
 | navigate | `Navigated to URL`; `Navigated back to URL` / `Navigated forward to URL` |
+| navigate, page with unsaved changes | error `Navigation was blocked by a "Leave site?" dialog — the page at URL has unsaved changes. The page is still open and its own leave handlers have run. Either address the unsaved state first, or retry with force: true to discard it and navigate anyway.` (Chrome says `still open and unchanged`; Firefox has already run the page's `beforeunload` handlers, so the page may have changed.); with `force: true` the result ends ` (discarded a "Leave site?" dialog — the page had unsaved changes that are now lost)` |
 | navigate without tabId | as above, plus block: `\nTab context (from front-loaded tabs_context_mcp):\n{json}\nTabs in this group were opened for this task and are yours to clean up: close each with tabs_close_mcp once you no longer need it and before finishing, unless the user asked to see it or wants it kept open.` (Firefox appends: ` When this Claude Code session ends, Firefox closes the tabs the user never opened: to leave one for the user, tell them to open it.`) |
 | computer screenshot | `Successfully captured screenshot (WxH, jpeg) - ID: ss_xxxxxxxxx`; with scale<1: `... - ID: ss_x — 0.5-scale view; coordinate frame: 1440x644.` |
 | computer zoom | `Successfully captured zoomed screenshot of region (x0,y0) to (x1,y1) - WxH pixels` |
-| left_click | `Clicked at (x, y)` / `Clicked on element ref_N` |
+| left_click | `Clicked at (x, y)` / `Clicked on element ref_N`; a link that opens a new tab appends ` [note: the link opened in a new tab (tab ID N); pass that tab ID to interact with it]` |
+| left_click / hover on a ref | rechecked right before the event: `The element with reference "ref_N" is not shown on the page right now. No mouse event was sent. Read the page again before you retry.`; `The page is busy or loading. Try again in a moment.` (no answer within 5 s) |
 | double_click / triple_click | `Double-clicked at (x, y)` / `Triple-clicked on element ref_N` |
 | right_click | `Right-clicked at (x, y)` (unverified, by analogy) |
 | hover | `Hovered at (x, y)` / `Hovered over element ref_N` |
 | type | `Typed "text"` |
 | key | `Pressed 2 keys: Escape Tab`, `Pressed 1 key: Return`, `Pressed 1 key: Tab (repeated 3 times)` |
+| key, invalid | `Error pressing key: no keys were pressed: Unknown key "x". Use a key name (for example Enter, Tab, Escape, ArrowDown or PageDown) or a key combination (for example ctrl+a). To enter text, use the type action.`; `"ctrl+" is incomplete. Join modifiers and one key with "+", for example ctrl+a, or shift++ for the + key.`; `"a+b" has more than one key. ...`; `"shift" on its own doesn't hold for the next key. Join them with "+", for example ctrl+a.`; `Text parameter must be a non-empty string for key action`; `Repeat parameter must be a positive integer` / `cannot exceed 100` |
+| key, page zoom (`cmd+=`, `ctrl+-`, `cmd+0`) | error `"cmd+=" was not pressed: page zoom keyboard shortcuts are not supported. To magnify part of the page for closer inspection, use the zoom action with a region instead.` |
 | scroll | `Scrolled down by 10 ticks at (x, y)` followed by a screenshot image block |
 | scroll_to | `Scrolled to element with reference: ref_N` |
 | left_click_drag | `Dragged from (x0, y0) to (x1, y1)` |
@@ -47,9 +55,12 @@ Tab context block, appended as its own text block after the main result:
 | unknown ref | error `No element found with reference: "ref_N". The element may have been removed from the page.` |
 | read_page | lines `role "name" [ref_N] attr="v"`, one leading space per depth level, then `\n\nViewport: WxH` |
 | find | `Found 2 matching elements\n\n- ref_N: role "name" (tag-or-type) - why it matches`; 1 → `Found 1 matching element`; >20 → `Found 20 matching elements (showing first 20, use a more specific query to narrow results)` |
-| form_input | `Set text value to "x" (previous: "")`, `Set date to "2026-09-26" (previous: 2026-10-01)` |
-| get_page_text | `Title: T\nURL: U\nSource element: <main>\n---\n<innerText>` (source = main content element, else `<body>`) |
-| javascript_tool | raw value; strings unquoted, objects as 2-space JSON; empty string → empty text |
+| form_input | `Set text value to "x" (previous: "")` (`textarea`, `email`, ... for other field types), `Set date to "2026-09-26" (previous: 2026-10-01)`, `Selected option "France" in dropdown (previous: "it")`, `Checkbox checked (previous: unchecked)`, `Radio button selected (previous: not selected)`; values of password, hidden and one-time-code fields show as `[redacted]` |
+| form_input, box not in the wanted state after the click | error `After the click, the checkbox is unchecked, not checked. The page may have refused the change or may still be updating. Take a screenshot before trying again.`; `Clicked the checkbox, but it was not in the wanted state when the page began to navigate away. Take a screenshot to see the result.`; result `The checkbox is no longer on the page after the click. The page may have redrawn it, so read the page again to see the result.` (also for `radio button`) |
+| form_input, no answer | error `Failed to execute form input: the page gave no answer. It may still be loading or navigating, or a dialog it opened may be waiting. ...`; page replaced: `Failed to execute form input: the page closed or navigated before the result came back, so the change may or may not have happened. Take a screenshot to check.` |
+| get_page_text | `Title: T\nURL: U\nSource element: <main>\n---\n<innerText>` (source = main content element, else `<body>`; `(the page's main content element had almost no text, so this is all of <body>. ...)` after the source when it fell back). `max_chars` (default 50000): `\n\n[output truncated at N of M characters. Pass a larger max_chars (default 50000) to see more, or use read_page with a ref_id to focus on a smaller section.]`. Less than 10 characters (after the fall back to `<body>`): error `No text content found. Page may contain only images, videos, or canvas-based content.` A `max_chars` that is not a positive number means the default 50000 (Chrome passes it on unchecked, so 0 or a negative number there returns no text). |
+| javascript_tool | raw value; strings unquoted, objects as 2-space JSON; empty string → empty text; at most 60000 characters (Chrome 50 KB; Claude Code keeps up to 60000), then `\n[OUTPUT TRUNCATED: Exceeded 60000 character limit]` |
+| javascript_tool, page replaced | error `Security check failed: the page changed while Claude was using it, so the script may already have run and the result was dropped. Re-read the tab state before retrying.` |
 | javascript_tool error | error `JavaScript execution error: TypeError: message\n    at <anonymous>:11:39` |
 | read_console_messages | `Found 2 console messages:\n\n[1] [14:40:34] [ERROR] (source:line:col)\nmessage\n\n[2] ...` |
 | read_console_messages, none | `No console messages found for this tab.\n\nNote: Console tracking starts when this tool is first called. If the page loaded before calling this tool, you may need to refresh the page to capture console messages from page load.` |
@@ -80,6 +91,12 @@ Chrome's own text always comes first; additions are appended so a model used to 
 | read_page `grep`, `ignore_selectors`; read_network_requests `include_headers` | headers are allow-listed, other values `[redacted]`, URL headers without query/fragment |
 | read_network_requests "none" note | `Network tracking starts when Claude starts working in the tab.` (deliberate: Firefox logs from session start) |
 | gif_creator `format: "webm"` | real-time video of the tab with the visible cursor |
+| Tab Context, tabs_context_mcp, navigate, get_page_text, "The page navigated to" | URLs show userinfo and the values of secret-looking query or fragment parameters as `REDACTED` (`https://REDACTED@host/?token=REDACTED&page=2`): token, access_token, id_token, refresh_token, code, key, api_key, apikey, secret, password, passwd, pwd, auth, sig, signature, session, sid, otp and close variants, case-insensitive; other parameters stay as they are (users asked for this in anthropics/claude-code#94361) |
+| computer `save_to_disk` | the saved file is a lossless PNG of the same view (the model gets its usual JPEG), written under `~/.claude-in-firefox/screenshots` and named in the result as `Saved to <path>`; Claude in Chrome returned no path and no file (anthropics/claude-code#97428) |
+| tab group | titled `Claude · <project>`, the project being the name of the Claude Code session's working folder (`Claude` for the home folder); orange; opened again whenever Claude adds or acts on a tab (anthropics/claude-code#108809) |
+| navigate, "Leave site?" probe | Firefox gives extensions no dialog events, so navigate asks the page's own `beforeunload` handlers with a synthetic event before leaving (those handlers run, with their side effects). It asks only for pages the user touched or Claude clicked or typed in, like a real Firefox dialog; `force: true` is best effort (handlers registered earlier on the window in the capture phase still run) |
+| tabs_create_mcp `url` | optional: opens that page in the new tab (same rules and result as navigate; the deny-list is checked before the tab is created) (anthropics/claude-code#106848) |
+| navigate, page held by a dialog while loading | when Firefox marks the tab as showing a dialog (`attention`) on 3 polls in a row (1.5 s) while the page still loads, and the tab did not carry the mark when the navigation started (the mark stays until the tab is selected, so a tab that still has one from an earlier dialog waits for the load timeout instead). A slow page never counts, however long it takes: `Navigation did not complete: the page stopped responding while loading, most likely because it opened a dialog (alert, confirm, prompt or a login request) that is waiting for the user, ...`; the window flashes and a notification opens the tab (issue #6). Limits: Firefox never marks a tab that is the active tab of its window or alone in its own window, and an HTTP login prompt sets the mark too; for an active or own-window tab a dialog on load waits for the 30 s load timeout (`Navigation did not complete (still loading after 30 s)...`). |
 | tabs_context_mcp `createIfEmpty`, tabs_create_mcp | deliberate difference: the tab opens in the background of the user's current window, not in a new window; tabs the user never opened close when Claude Code ends the session |
 | JSON documents in session tabs | served as plain text, so Firefox shows the raw JSON like Chrome does (its built-in JSON viewer is a privileged page that no extension can read); the user's own tabs keep the viewer |
 | navigate to a `data:` URL | refused with an explanation: Firefox does not let extensions open `data:` URLs in a tab |
@@ -93,9 +110,7 @@ gif_creator result texts (Chrome's exact wording not found in transcripts, ours)
 
 Other tools whose Chrome result text was not found in transcripts (ours):
 - upload_image: `Uploaded image image.png (N KB) to file input ref_N`, `Dropped image name.png (N KB) at (x, y)` / `on element ref_N`
-- list_connected_browsers: `{"browsers":[{"deviceId","name","platform","isLocal","onThisComputer","inUse"}]}`
+- list_connected_browsers: `{"browsers":[{"deviceId","name","osPlatform","isLocal","onThisComputer","inUse"}]}` (keys as Claude in Chrome prints them; `inUse` is ours). `name` follows Claude Code 2.1.285, which labels browsers by computer: `<computer name> · <Firefox profile>` (the profile folder without its random prefix, read from the crash-events folder Firefox gives its child processes; left out when Firefox does not set it), with the name from the extension options in front when the user changed it from `Firefox`.
 - select_browser / switch_browser: `Selected browser "name" (id). Browser tools now use this browser.` / `Connected to browser "name" (id). ...`
-- shortcuts_list: `{"shortcuts":[{"id","command","description","isWorkflow"}]}`; shortcuts_execute returns the saved prompt bound to the tab
-  (Firefox has no side panel agent), shortcuts are `~/.claude-in-firefox/shortcuts/<command>.md`.
 - navigate: dialogs opened while the page loads are reported like action dialogs.
 - read_network_requests: values of secret-looking query parameters (code, token, signature, X-Amz-*, ...) show as `REDACTED`.

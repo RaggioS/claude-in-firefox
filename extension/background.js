@@ -7,7 +7,6 @@ const HOST = 'claude_in_firefox';
 const IDLE_MS = 15 * 60 * 1000;
 const TOOL_TIMEOUT_MS = 40000;
 const MAX_EDGE = 1568; // longest screenshot edge sent to the model
-const MAX_TEXT = 100000;
 const NET_MAX = 1000;
 const SHOT_TTL_MS = 5 * 60 * 1000; // screenshots kept for upload_image (Chrome: "expire a few minutes after capture")
 const SHOT_MAX = 20;
@@ -17,6 +16,10 @@ const RESULT_MAX = 48 * 1024 * 1024; // whole result; the MCP side accepts 64 MB
 const INTERNAL = "Can't interact with browser-internal or unparseable URLs. Navigate to a web page first.";
 const NUDGE = '<system-reminder>You used a single tool call this turn. Prefer browser_batch to execute multiple actions in one call — it is significantly faster. Batch your next sequence of clicks, types, navigations, and screenshots together.</system-reminder>';
 const CLEANUP = 'Tabs in this group were opened for this task and are yours to clean up: close each with tabs_close_mcp once you no longer need it and before finishing, unless the user asked to see it or wants it kept open. When this Claude Code session ends, Firefox closes the tabs the user never opened: to leave one for the user, tell them to open it.';
+const PAGE_CHANGED = 'Security check failed: the page changed while Claude was using it, so the script may already have run and the result was dropped. Re-read the tab state before retrying.';
+const FORM_CLOSED = 'Failed to execute form input: the page closed or navigated before the result came back, so the change may or may not have happened. Take a screenshot to check.';
+const FORM_NO_ANSWER = "Failed to execute form input: the page gave no answer. It may still be loading or navigating, or a dialog it opened may be waiting. On a checkbox or radio button the change may already have been made: to try again, call form_input, which doesn't click a box that is already set, and don't click the control, since a second click could undo the first. If form_input fails the same way, the person using this browser may need to answer a dialog.";
+const FORM_MS = 20000; // a form_input that gets no answer in this time reports FORM_NO_ANSWER
 const A11Y = ['content/a11y.js'];
 const ACTING_TOOLS = new Set(['computer', 'navigate', 'javascript_tool', 'form_input', 'file_upload', 'upload_image']);
 const INPUT = ['content/a11y.js', 'content/input.js'];
@@ -41,6 +44,7 @@ function setHold(value) {
   browser.storage.local.set({ hold }).catch(() => {});
   updateBadge();
 }
+const acted = new Set(); // tabs Claude clicked or typed in since their page loaded (their changes may be unsaved)
 const attended = new Set(); // `${tabId}|${url}|${kind}` already signalled to the user
 const cancelled = new Map(); // `${sid}:${id}` -> time; timed-out or cancelled calls must not act any more
 const queues = new Map(); // sid -> tail promise; one tool call at a time per session
@@ -49,6 +53,7 @@ const topHost = new Map(); // tabId -> host of the top document (network log res
 const consoleTabs = new Set(); // tabs where read_console_messages switched console capture on
 const navigating = new Set(); // tabs that navigate is loading (dialogs answered meanwhile)
 const commitSeq = new Map(); // tabId -> commits so far (a recording frame spanning a commit is dropped)
+const navSeq = new Map(); // tabId -> count of navigate calls: tells whether a newer one has started
 const navStart = new Map(); // tabId -> time of the last top-level request (network log of the new site starts there)
 const actAt = new Map(); // tabId -> time of the last action or navigation by Claude (download attribution)
 const attentionUrl = new Map(); // tabId -> URL of a page that needs the user (never recorded)
@@ -60,8 +65,10 @@ const downloads = new Map(); // download id -> sid, for downloads started by ses
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const textBlock = (t) => ({ type: 'text', text: t });
-// `save` asks the MCP side to write the image to disk (save_to_disk); it strips the field before replying.
-const imageBlock = (data, save) => ({ type: 'image', mimeType: 'image/jpeg', data, ...(save ? { save: true } : {}) });
+const imageBlock = (data) => ({ type: 'image', mimeType: 'image/jpeg', data });
+// save_to_disk: a lossless PNG of the same view that only the MCP side sees. It writes the file, names it in the
+// result and drops the block, so the model gets the path and not the bytes twice.
+const savedBlock = (data) => ({ type: 'image', mimeType: 'image/png', data, save: true });
 
 // ---------- native host link ----------
 
@@ -311,7 +318,8 @@ browser.tabs.onRemoved.addListener((tabId) => {
   network.delete(tabId);
   topHost.delete(tabId);
   consoleTabs.delete(tabId);
-  for (const m of [commitSeq, navStart, actAt, attentionUrl, earlyGen]) m.delete(tabId);
+  for (const m of [commitSeq, navStart, actAt, attentionUrl, earlyGen, navSeq]) m.delete(tabId);
+  acted.delete(tabId);
   dropEarlyHooks(tabId);
 });
 
@@ -354,7 +362,7 @@ browser.tabs.onCreated.addListener((tab) => {
       browser.windows.update(prev, { focused: true }).catch(() => {});
     }
   }, 150);
-  if (s.groupId != null) browser.tabs.group({ groupId: s.groupId, tabIds: [tab.id] }).catch(() => {});
+  if (s.groupId != null) browser.tabs.group({ groupId: s.groupId, tabIds: [tab.id] }).then(() => expandGroup(s.groupId), () => {});
 });
 
 // Any other activation of a session tab is the user's own click: the user has seen it.
@@ -398,7 +406,7 @@ function deniedHost(url) {
 browser.webNavigation.onCommitted.addListener(({ tabId, frameId, url }) => {
   if (!sessionOfTab(tabId)[1]) return;
   commitSeq.set(tabId, (commitSeq.get(tabId) ?? 0) + 1);
-  if (frameId === 0) dropEarlyHooks(tabId);
+  if (frameId === 0) { dropEarlyHooks(tabId); acted.delete(tabId); }
   if (frameId === 0 && deniedWeb(url)) { browser.tabs.update(tabId, { url: 'about:blank' }).catch(() => {}); return; }
   if (frameId !== 0) return;
   let host = '';
@@ -541,7 +549,7 @@ async function popupCommand(cmd) {
     list.push({ id: sid.slice(0, 8), recording: s.rec?.recording ? s.rec.format : null,
       tabs: tabs.map((t) => ({ title: titleOf(t), host: (() => { try { return new URL(t.url).hostname; } catch { return ''; } })() })) });
   }
-  return { hold, sessions: list, audit: audit.slice(-40).reverse() };
+  return { hold, connected: port != null, sessions: list, audit: audit.slice(-40).reverse() };
 }
 
 // Page hooks (content/page-hooks.js, isolated world); idempotent. `console` switches capture on, `answer`
@@ -557,18 +565,74 @@ async function injectHooks(tabId, frameId, { console = false, answer = false } =
   }
 }
 
-// Closes navigate's dialog window and returns the dialogs it answered.
-async function closeHooks(tabId) {
+// Does the page ask "Leave site?" when it unloads? Firefox shows that dialog only for pages the user has
+// interacted with, and in a background tab it waits for the user, so navigate asks the page's own handlers
+// first, like a real unload would: a synthetic beforeunload event whose returnValue the page sets or whose
+// default it prevents. With `discard`, a page that asks stops asking, so the navigation goes through.
+async function asksToStay(tabId, discard) {
+  // `acted`: Claude clicked or typed in this page (Chrome's input counts as a gesture, ours does not).
+  const run = browser.scripting.executeScript({
+    target: { tabId, frameIds: [0] }, world: 'MAIN', injectImmediately: true, args: [discard, acted.has(tabId)],
+    func: (discard, acted) => {
+      try {
+        if (!acted && !navigator.userActivation?.hasBeenActive) return false; // Firefox would not ask either
+        let asked = false;
+        const ev = new Event('beforeunload', { cancelable: true });
+        Object.defineProperty(ev, 'returnValue', { configurable: true, get: () => !asked, set(v) { if (typeof v === 'string' ? v !== '' : v === false) asked = true; } });
+        const own = window.onbeforeunload;
+        if (typeof own === 'function') window.onbeforeunload = function (e) { const out = own.call(this, e); if (out != null) asked = true; return out; };
+        try { window.dispatchEvent(ev); } finally { if (typeof own === 'function') window.onbeforeunload = own; }
+        asked = asked || ev.defaultPrevented;
+        if (asked && discard) {
+          window.onbeforeunload = null;
+          window.addEventListener('beforeunload', (e) => e.stopImmediatePropagation(), true);
+        }
+        return asked;
+      } catch { return false; }
+    },
+  }).catch(() => []);
+  // A page held by a dialog never answers: navigate goes on.
+  const [r] = await Promise.race([run, sleep(1500).then(() => [])]);
+  return r?.result === true;
+}
+
+// A page that opens a dialog while it loads waits for the user. The hooks answer such dialogs when they are in
+// place before the page's first script, but Firefox hands a newly registered content script to its content
+// processes asynchronously (slow on Windows, issue #6), so a page can be first. Firefox marks a tab that shows
+// a dialog with `attention`: only that ends the wait early, never the time a load takes (see extension/load.js).
+const STALLED = 'Navigation did not complete: the page stopped responding while loading, most likely because it opened a dialog (alert, confirm, prompt or a login request) that is waiting for the user, and Claude for Firefox could not answer it in time. Ask the user to close the dialog in the tab (it is in the orange Claude tab group), then navigate again.';
+async function stalledLoad(tabId, watch, armed) {
+  let hits = 0;
+  while (!watch.over) {
+    await sleep(CifLoad.POLL_MS);
+    if (watch.over) break;
+    hits = CifLoad.next(hits, await browser.tabs.get(tabId).catch(() => null), armed);
+    if (CifLoad.stalled(hits)) return { ok: false, stalled: true };
+  }
+  return new Promise(() => {}); // the load settled first
+}
+
+// Flashes the window and shows a notification: a click opens the tab.
+function flashTab(tab) {
+  browser.windows.update(tab.windowId, { drawAttention: true }).catch(() => {});
+  browser.notifications.create(`cif-attention-${tab.id}`, {
+    type: 'basic', iconUrl: 'icons/icon.svg', title: 'Claude for Firefox',
+    message: 'A page opened a dialog while loading and is waiting for you. Click here to open the tab and close it.',
+  }).catch(() => {});
+}
+
+// Closes navigate's dialog window and returns the dialogs it answered. With a document id only that document.
+async function closeHooks(tabId, documentId) {
   const [r] = await browser.scripting.executeScript({
-    target: { tabId, frameIds: [0] },
+    target: documentId ? { tabId, documentIds: [documentId] } : { tabId, frameIds: [0] },
     func: () => { const h = globalThis.__cifHooks; h?.close(); return h ? h.takeDialogs() : []; },
   }).catch(() => []);
   return r?.result ?? [];
 }
 
-async function newGroup(windowId, tabId) {
+async function newGroup(windowId, tabId, project) {
   const g = await browser.tabs.group({ tabIds: [tabId], createProperties: { windowId } });
-  await browser.tabGroups.update(g, { title: 'Claude', color: 'orange' });
+  await browser.tabGroups.update(g, { title: CifLabels.groupTitle(project), color: 'orange', collapsed: false });
   ourGroups.add(g);
   saveGroups();
   return g;
@@ -588,13 +652,20 @@ async function addToGroup(s, tabId) {
   s.tabs.add(tabId);
   s.hadTabs = true;
   // The group disappears when its last tab closes: start a new one.
-  s.groupId = s.groupId == null ? await newGroup(s.windowId, tabId)
+  s.groupId = s.groupId == null ? await newGroup(s.windowId, tabId, s.project)
     : await browser.tabs.group({ groupId: s.groupId, tabIds: [tabId] }).catch(async () => {
       // The group is still there (Firefox refuses while a private window is in front): keep it, this tab
       // stays ungrouped but is still the session's.
       if (await browser.tabGroups.get(s.groupId).then(() => true, () => false)) return s.groupId;
-      return newGroup(s.windowId, tabId);
+      return newGroup(s.windowId, tabId, s.project);
     });
+  await expandGroup(s.groupId);
+}
+
+// A collapsed group hides Claude's tabs from the user: it is opened again whenever Claude adds or acts on a tab.
+async function expandGroup(groupId) {
+  if (groupId == null || groupId < 0) return;
+  try { if ((await browser.tabGroups.get(groupId)).collapsed) await browser.tabGroups.update(groupId, { collapsed: false }); } catch {}
 }
 
 // The window the user works in: the last focused normal, non-private one.
@@ -652,12 +723,12 @@ function titleOf(t) {
 async function tabContext(s, executedOn) {
   const tabs = await liveTabs(s);
   return '\n\nTab Context:\n' + (executedOn != null ? `- Executed on tabId: ${executedOn}\n` : '') + '- Available tabs:\n'
-    + tabs.map((t) => `  • tabId ${t.id}: "${titleOf(t)}" ("${t.url}")`).join('\n');
+    + tabs.map((t) => `  • tabId ${t.id}: "${titleOf(t)}" ("${CifPrivacy.redactUrl(t.url)}")`).join('\n');
 }
 
 async function contextJson(s) {
   const tabs = await liveTabs(s);
-  return JSON.stringify({ availableTabs: tabs.map((t) => ({ tabId: t.id, title: titleOf(t), url: t.url })), tabGroupId: s.groupId ?? -1 });
+  return JSON.stringify({ availableTabs: tabs.map((t) => ({ tabId: t.id, title: titleOf(t), url: CifPrivacy.redactUrl(t.url) })), tabGroupId: s.groupId ?? -1 });
 }
 
 // Resolves a session tab and records it on ctx (audit log + indicator use only resolved session tabs).
@@ -670,6 +741,7 @@ async function requireTab(ctx, tabId) {
   if (!tab) { s.tabs.delete(tabId); throw new Error(`Tab ${tabId} no longer exists. Call tabs_context_mcp to list valid tabs.`); }
   ctx.tabId = tabId;
   ctx.url = tab.url;
+  if (ourGroups.has(tab.groupId)) expandGroup(tab.groupId);
   return tab;
 }
 
@@ -733,22 +805,54 @@ async function blockedFrames(tabId) {
 // Runs an op of content/agent.js (plus the given modules) in one frame. The agent re-checks the deny-list
 // against the frame's own location, so a redirect between check and injection cannot slip through; for
 // subframes the background also refuses frames below a blocked one.
-async function agent(ctx, tabId, op, args = [], { frameId = 0, files = [], inject = true } = {}) {
-  const target = { tabId, frameIds: [frameId] };
+// `guard` is an error text for actions that may change the page: when the document that answers is not the
+// one the call started on, the call may already have run, so it is reported with that text.
+async function docIdOf(tabId, frameId) {
+  return (await browser.webNavigation.getFrame({ tabId, frameId }).catch(() => null))?.documentId ?? null;
+}
+
+async function agent(ctx, tabId, op, args = [], { frameId = 0, files = [], inject = true, guard = null } = {}) {
   ensureLive(ctx);
   if (frameId) {
     const why = (await blockedFrames(tabId)).out.get(frameId);
     if (why) throw new Error(`Blocked: ${why}`);
   }
-  if (inject) {
-    await browser.scripting.executeScript({ target, files: ['policy.js', ...files, 'content/agent.js'] });
-    ensureLive(ctx); // a page dialog can hold the injection past the deadline
-  }
-  const [r] = await browser.scripting.executeScript({
-    target,
-    func: (op, args, denyList, frameId) => globalThis.__cifAgent.run(op, args, denyList, frameId),
-    args: [op, args, denyList, frameId],
-  });
+  let before = guard ? await docIdOf(tabId, frameId) : null;
+  if (guard && !before) { await sleep(150); before = await docIdOf(tabId, frameId); } // a frame still loading has no id yet
+  // A guarded call names its document: if the page is replaced before the script goes in, Firefox refuses it
+  // instead of running it on the new page.
+  const target = CifLoad.target(tabId, frameId, before);
+  let r;
+  let stop = () => {};
+  try {
+    const run = (async () => {
+      if (inject) {
+        await browser.scripting.executeScript({ target, files: ['policy.js', ...files, 'content/agent.js'] });
+        ensureLive(ctx); // a page dialog can hold the injection past the deadline
+      }
+      return (await browser.scripting.executeScript({
+        target,
+        func: (op, args, denyList, frameId) => globalThis.__cifAgent.run(op, args, denyList, frameId),
+        args: [op, args, denyList, frameId],
+      }))[0];
+    })();
+    if (before) {
+      // A script that never ends in a page that was replaced would leave the call hanging: the new document ends it.
+      const replaced = new Promise((_, no) => {
+        const onCommit = (d) => { if (d.tabId === tabId && d.frameId === frameId && d.documentId !== before) no(new Error(guard)); };
+        browser.webNavigation.onCommitted.addListener(onCommit);
+        stop = () => browser.webNavigation.onCommitted.removeListener(onCommit);
+      });
+      replaced.catch(() => {});
+      run.catch(() => {}); // when the new document wins, the old call may still fail later
+      r = await Promise.race([run, replaced]);
+    } else r = await run;
+  } catch (e) {
+    // The page was replaced while the script ran (or before it started): the script may already have run.
+    if (before && e.message !== guard && !/^(Cancelled|Blocked)/.test(e.message) && (await docIdOf(tabId, frameId)) !== before) throw new Error(guard);
+    throw e;
+  } finally { stop(); }
+  if (before && r?.documentId && r.documentId !== before) throw new Error(guard);
   if (r?.error) throw new Error(String(r.error?.message ?? r.error));
   const out = r?.result;
   if (out?.blocked) throw new Error(`Blocked: ${out.blocked}`);
@@ -786,7 +890,7 @@ function waitForLoad(tabId, { skipBlank = false, timeoutMs = 30000 } = {}) {
     };
     const onDone = (d) => { if (mine(d) && committed) done({ ok: true }); };
     // NS_BINDING_ABORTED (0x804B0002) also fires when Firefox moves a load to another process; the load goes on.
-    const onErr = (d) => { if (mine(d) && !/2152398850|NS_BINDING_ABORTED/.test(d.error)) done({ ok: false, error: `${d.error} (${d.url})` }); };
+    const onErr = (d) => { if (mine(d) && !/2152398850|NS_BINDING_ABORTED/.test(d.error)) done({ ok: false, error: `${d.error} (${CifPrivacy.redactUrl(d.url)})` }); };
     const timer = setTimeout(() => done({ ok: false, error: `still loading after ${timeoutMs / 1000} s` }), timeoutMs);
     browser.webNavigation.onCommitted.addListener(onCommit);
     browser.webNavigation.onCompleted.addListener(onDone);
@@ -943,11 +1047,15 @@ async function locate(ctx, tabId, x, y) {
 }
 
 // Action target from a ref or from frame coordinates.
-async function pointOf(ctx, tab, ref, coordinate, what = 'coordinate') {
+const notShown = (ref) => new Error(`The element with reference "${ref}" is not shown on the page right now. No mouse event was sent. Read the page again before you retry.`);
+
+// A ref used for a mouse event must be shown (it has a box on the page); Chrome checks again right before sending.
+async function pointOf(ctx, tab, ref, coordinate, what = 'coordinate', { mouse = false } = {}) {
   if (ref) {
     const frameId = refFrame(ref);
     const c = await agent(ctx, tab.id, 'center', [ref], { frameId, files: INPUT });
     if (!c) throw new Error(`No element found with reference: "${ref}". The element may have been removed from the page.`);
+    if (mouse && !c.shown) throw notShown(ref);
     const top = await topPoint(ctx, tab.id, frameId, c.x, c.y);
     return { frameId, x: c.x, y: c.y, top, label: `on element ${ref}`, hoverLabel: `over element ${ref}` };
   }
@@ -994,6 +1102,18 @@ async function dropFiles(ctx, tab, p, files) {
   });
   if (r?.error) throw new Error(String(r.error?.message ?? r.error));
   if (r?.result) throw new Error(r.result);
+}
+
+// Right before the mouse event: the ref's element is still shown, and where it is now (the page may have shifted).
+async function recheckRef(ctx, tab, ref, p) {
+  const c = await Promise.race([
+    agent(ctx, tab.id, 'center', [ref], { frameId: p.frameId, files: INPUT }),
+    sleep(5000).then(() => 'busy'),
+  ]);
+  if (c === 'busy') throw new Error('The page is busy or loading. Try again in a moment.');
+  if (!c) throw new Error(`No element found with reference: "${ref}". The element may have been removed from the page. No mouse event was sent.`);
+  if (!c.shown) throw notShown(ref);
+  return c;
 }
 
 // Frame that has the keyboard focus (iframes included).
@@ -1088,13 +1208,28 @@ async function attend(tab, kind) {
 
 function reportText(r, before, after) {
   let t = '';
-  if (after && before && after !== before) t += `\n\nThe page navigated to ${after}`;
+  if (after && before && after !== before) t += `\n\nThe page navigated to ${CifPrivacy.redactUrl(after)}`;
   for (const d of r?.dialogs ?? []) {
     t += `\n\nThe page opened ${d.type === 'alert' ? 'an' : 'a'} ${d.type} dialog: "${d.message}". It was ${d.answer}.`;
     if (d.type !== 'alert' && d.answer.startsWith('dismissed')) t += ' To accept it, repeat the action with dialog: "accept" (plus dialog_text for a prompt).';
   }
   if (r?.lines?.length) t += `\n\nNew on the page:\n${r.lines.join('\n')}${r.more ? `\n(+${r.more} more: use read_page)` : ''}`;
   return t;
+}
+
+// Tabs that a page opened during an action (a link with target=_blank) belong to the session: they join its
+// group and the click's text names them, like Chrome's note.
+async function openedTabs(s, fromTab, since) {
+  // Only tabs this tab opened: another tab of the session may open one at the same moment.
+  const ids = [];
+  for (const [id, t] of s.opened) {
+    if (t < since || id === fromTab || !s.tabs.has(id)) continue;
+    const tab = await browser.tabs.get(id).catch(() => null);
+    if (tab?.openerTabId !== fromTab) continue;
+    ids.push(id);
+    if (s.groupId != null && tab.groupId !== s.groupId) await browser.tabs.group({ groupId: s.groupId, tabIds: [id] }).catch(() => {});
+  }
+  return ids.length ? ` [note: the link opened in a new tab (tab ID ${ids.join(', ')}); pass that tab ID to interact with it]` : '';
 }
 
 // Wraps a page action: visible cursor, dialog answer for this action, settle, then a report of what changed.
@@ -1105,6 +1240,7 @@ async function act(ctx, tab, { frameId = 0, at = null, to = null, kind, label },
   await showCursor(tab.id, at, kind, input.action_summary || label, to);
   await recFrame(ctx.s, tab.id, { action: { kind, label: input.action_summary || label, x: at?.x, y: at?.y, x2: to?.x, y2: to?.y } });
   const accept = input.dialog === 'accept';
+  acted.add(tab.id);
   await agent(ctx, tab.id, 'before', [accept, accept ? input.dialog_text ?? null : null], { frameId, files: INPUT });
   const t0 = Date.now();
   actAt.set(tab.id, t0);
@@ -1121,7 +1257,6 @@ async function act(ctx, tab, { frameId = 0, at = null, to = null, kind, label },
   if (now) ctx.url = now.url;
   return { note, report: reportText(r, tab.url, now?.url) + (now ? await attend(now, r?.attention) : '') };
 }
-const PAGE_ZOOM = /^(cmd|ctrl|meta|command|control)\+(=|-|\+|0|plus|minus|equal)$/i;
 
 // ---------- network log ----------
 
@@ -1151,15 +1286,14 @@ function cleanHeaders(hs) {
   });
 }
 
-// Secret-looking query parameters (OAuth codes, tokens, signatures) keep their name, not their value.
-// Whole words for short names (sig, key, code...), substrings for unambiguous ones; erring on redaction.
-const SECRET_PARAM = /(^|[-_.])(sig|key|code|pass|pwd|sid|state|otp|hash|mac)([-_.]|$)|hmac|token|secret|passw|session|auth|ticket|jwt|nonce|assertion|verifier|credential|signature|apikey|x-amz-|x-goog-/i;
-// camelCase names are split first, so privateKey and otpCode match like private_key and otp_code.
-const secretParam = (name) => SECRET_PARAM.test(name.replace(/([a-z0-9])([A-Z])/g, '$1_$2'));
+// Secret-looking query parameters (OAuth codes, tokens, signatures) keep their name, not their value; the same
+// name rules as in tab lists (extension/privacy.js), in their strict form.
 function redactUrl(url) {
   try {
     const u = new URL(url);
-    for (const k of [...u.searchParams.keys()]) if (secretParam(k)) u.searchParams.set(k, 'REDACTED');
+    u.username = '';
+    u.password = '';
+    for (const k of [...u.searchParams.keys()]) if (CifPrivacy.secretName(k, true)) u.searchParams.set(k, 'REDACTED');
     if (/token|code|key|secret/i.test(u.hash)) u.hash = '#REDACTED';
     return u.href;
   } catch { return url; }
@@ -1238,13 +1372,23 @@ const TOOLS = {
     return { text: await contextJson(ctx.s), context: 'plain', nudge: true };
   },
 
-  async tabs_create_mcp(ctx) {
+  async tabs_create_mcp(ctx, { url } = {}) {
+    if (url != null && (typeof url !== 'string' || !url.trim() || url === 'back' || url === 'forward')) throw new Error('url must be a web address.');
     if (ctx.s.hadTabs && !(await liveTabs(ctx.s)).length) {
       throw new Error("This session's tab group no longer exists (tabs were closed). Call tabs_context_mcp with createIfEmpty: true to create a new one.");
     }
+    if (url != null) requireAllowed(normalizeUrl(url)); // a denied site never gets a tab
     const tab = await createTab(ctx);
     ctx.tabId = tab.id;
-    return { text: `Created new tab. Tab ID: ${tab.id}`, context: 'executed', nudge: true };
+    const created = `Created new tab. Tab ID: ${tab.id}`;
+    if (url == null) return { text: created, context: 'executed', nudge: true };
+    try {
+      const nav = await TOOLS.navigate(ctx, { url, tabId: tab.id }, { batched: true });
+      ctx.tabId = tab.id;
+      return { ...nav, text: `${created}\n${nav.text}` };
+    } catch (e) {
+      throw new Error(`${e.message} (The tab was created: Tab ID ${tab.id}.)`);
+    }
   },
 
   async tabs_close_mcp(ctx, { tabId }) {
@@ -1258,7 +1402,7 @@ const TOOLS = {
     return { text: `Closed tab ${tabId}. ${left ? `${left} tab(s) remain.` : 'Group is now empty (auto-removed).'}`, context: 'plain' };
   },
 
-  async navigate(ctx, { url, tabId }, { batched = false } = {}) {
+  async navigate(ctx, { url, tabId, force }, { batched = false } = {}) {
     if (typeof url !== 'string' || !url.trim()) throw new Error('url must be a non-empty string: a URL, "back" or "forward".');
     const history = url === 'back' || url === 'forward';
     const target = history ? null : normalizeUrl(url);
@@ -1272,21 +1416,41 @@ const TOOLS = {
       extra = `\nTab context (from front-loaded tabs_context_mcp):\n${await contextJson(ctx.s)}\n${CLEANUP}`;
       tabId = (await liveTabs(ctx.s))[0].id;
     }
-    await requireTab(ctx, tabId);
+    const current = await requireTab(ctx, tabId);
     if (target) ctx.url = target;
     ensureLive(ctx);
+    let discarded = '';
+    if (/^https?:/i.test(current.url) && !CifPolicy.check(current.url, denyList) && await asksToStay(tabId, force === true)) {
+      if (force !== true) {
+        throw new Error(`Navigation was blocked by a "Leave site?" dialog — the page at ${CifPrivacy.redactUrl(current.url)} has unsaved changes. The page is still open and its own leave handlers have run. Either address the unsaved state first, or retry with force: true to discard it and navigate anyway.`);
+      }
+      discarded = ' (discarded a "Leave site?" dialog — the page had unsaved changes that are now lost)';
+    }
     const loaded = waitForLoad(tabId, { skipBlank: target != null && target !== 'about:blank' });
     navigating.add(tabId);
     actAt.set(tabId, Date.now());
+    const seq = (navSeq.get(tabId) ?? 0) + 1;
+    navSeq.set(tabId, seq);
+    // Firefox clears `attention` only when the tab is selected: one already set cannot tell a new dialog.
+    const armed = (await browser.tabs.get(tabId).catch(() => null))?.attention !== true;
     let load, dialogs = [];
+    const watch = { over: false };
     try {
       if (url === 'back') await browser.tabs.goBack(tabId);
       else if (url === 'forward') await browser.tabs.goForward(tabId);
       else await browser.tabs.update(tabId, { url: target });
-      load = await loaded;
+      load = await Promise.race([loaded, stalledLoad(tabId, watch, armed)]);
     } finally {
+      watch.over = true;
       navigating.delete(tabId);
-      dialogs = await closeHooks(tabId);
+      // A page held by a dialog never answers: do not wait for it.
+      // The hooks of the page that holds the dialog, and only while no newer navigation of this tab has started.
+      if (load?.stalled) {
+        const doc = await docIdOf(tabId, 0);
+        if (doc && navSeq.get(tabId) === seq) closeHooks(tabId, doc).catch(() => {});
+      } else if (load?.ok) dialogs = await closeHooks(tabId);
+      // A load that timed out may be held by a dialog Firefox does not flag (an active tab, a tab alone in its window): answer within a moment, so the load error still arrives before the tool's own limit.
+      else dialogs = await Promise.race([closeHooks(tabId), sleep(3000).then(() => [])]).catch(() => []);
     }
     const tab = await browser.tabs.get(tabId);
     ctx.url = tab.url;
@@ -1297,10 +1461,12 @@ const TOOLS = {
       throw new Error(`Blocked: the page went to a blocked site. ${blocked}`);
     }
     const verb = url === 'back' ? 'Navigated back to' : url === 'forward' ? 'Navigated forward to' : 'Navigated to';
-    let text = (load.ok ? `${verb} ${tab.url}` : `Navigation did not complete (${load.error}). Current page: ${tab.url}`) + reportText({ dialogs });
+    const shownUrl = CifPrivacy.redactUrl(tab.url);
+    let text = (load.ok ? `${verb} ${shownUrl}${discarded}` : load.stalled ? STALLED : `Navigation did not complete (${load.error}). Current page: ${shownUrl}`) + reportText({ dialogs });
+    if (load.stalled) flashTab(tab);
     let host = '';
     try { host = new URL(tab.url).hostname; } catch {}
-    await recFrame(ctx.s, tabId, { action: { kind: 'navigate', label: `Open ${host || tab.url}` } });
+    if (!load.stalled) await recFrame(ctx.s, tabId, { action: { kind: 'navigate', label: `Open ${host || tab.url}` } });
     if (load.ok && isWeb(tab.url)) text += await attend(tab, await agent(ctx, tabId, 'attention').catch(() => null));
     return { text, context: 'executed', nudge: true, extra: extra ? [extra] : [] };
   },
@@ -1319,26 +1485,34 @@ const TOOLS = {
       case 'screenshot': {
         const scale = clampScale(input.scale);
         const shot = await screenshot(ctx, tab, scale);
-        const copied = input.copy_to_clipboard ? await copyToClipboard(ctx, tab, { scale: ctx.s.frame.get(tab.id) * scale }) : '';
-        return { text: shot.text + copied, images: [shot.data], context: 'executed' };
+        const view = { scale: ctx.s.frame.get(tab.id) * scale };
+        const copied = input.copy_to_clipboard ? await copyToClipboard(ctx, tab, view) : '';
+        const saved = input.save_to_disk ? [await capture(ctx, tab.id, { ...view, format: 'png' })] : [];
+        return { text: shot.text + copied, images: [shot.data], saved, context: 'executed' };
       }
       case 'zoom': {
         const r = await zoom(ctx, tab, input.region, clampScale(input.scale));
         if (input.copy_to_clipboard) r.text += await copyToClipboard(ctx, tab, r.capture);
+        if (input.save_to_disk) r.saved = [await capture(ctx, tab.id, { ...r.capture, format: 'png' })];
         return r;
       }
       case 'left_click': case 'right_click': case 'double_click': case 'triple_click': {
-        const p = await pointOf(ctx, tab, input.ref, input.coordinate);
+        const p = await pointOf(ctx, tab, input.ref, input.coordinate, 'coordinate', { mouse: true });
         const count = { double_click: 2, triple_click: 3 }[action] ?? 1;
         const verb = { left_click: 'Clicked', right_click: 'Right-clicked', double_click: 'Double-clicked', triple_click: 'Triple-clicked' }[action];
-        const { note, report } = await act(ctx, tab, { frameId: p.frameId, at: p.top, kind: 'click', label: verb.replace('ed', '') }, input,
-          () => agent(ctx, tab.id, 'click', [p.x, p.y, action === 'right_click' ? 'right' : 'left', count, input.modifiers ?? ''], { frameId: p.frameId, files: INPUT }));
-        return { ...base, text: withNote(`${verb} ${p.label}`, note) + report };
+        const t0 = Date.now();
+        const { note, report } = await act(ctx, tab, { frameId: p.frameId, at: p.top, kind: 'click', label: verb.replace('ed', '') }, input, async () => {
+          const at = input.ref ? await recheckRef(ctx, tab, input.ref, p) : p;
+          return agent(ctx, tab.id, 'click', [at.x, at.y, action === 'right_click' ? 'right' : 'left', count, input.modifiers ?? ''], { frameId: p.frameId, files: INPUT });
+        });
+        return { ...base, text: withNote(`${verb} ${p.label}`, note) + await openedTabs(ctx.s, tab.id, t0) + report };
       }
       case 'hover': {
-        const p = await pointOf(ctx, tab, input.ref, input.coordinate);
-        const { report } = await act(ctx, tab, { frameId: p.frameId, at: p.top, kind: 'hover', label: 'Hover' }, input,
-          () => agent(ctx, tab.id, 'hover', [p.x, p.y], { frameId: p.frameId, files: INPUT }));
+        const p = await pointOf(ctx, tab, input.ref, input.coordinate, 'coordinate', { mouse: true });
+        const { report } = await act(ctx, tab, { frameId: p.frameId, at: p.top, kind: 'hover', label: 'Hover' }, input, async () => {
+          const at = input.ref ? await recheckRef(ctx, tab, input.ref, p) : p;
+          return agent(ctx, tab.id, 'hover', [at.x, at.y], { frameId: p.frameId, files: INPUT });
+        });
         return { ...base, text: `Hovered ${p.hoverLabel}` + report };
       }
       case 'type': {
@@ -1349,14 +1523,20 @@ const TOOLS = {
         return { ...base, text: `Typed "${input.text}"` + report };
       }
       case 'key': {
-        const spec = String(input.text ?? '').trim();
-        if (!spec) throw new Error('text is required for the key action (e.g. "Enter" or "cmd+a").');
-        const keys = spec.split(/\s+/);
-        if (keys.some((k) => PAGE_ZOOM.test(k))) throw new Error('Page zoom shortcuts (e.g. "cmd+=", "ctrl+-", "cmd+0") are not supported. Use the zoom action to magnify a region of the page instead.');
-        const repeat = Math.min(Math.max(Math.trunc(Number(input.repeat ?? 1)) || 1, 1), 100);
+        // Texts and checks follow Chrome 1.0.106 (extension/keys.js).
+        if (typeof input.text !== 'string' || !input.text) throw new Error('Text parameter must be a non-empty string for key action');
+        const repeat = input.repeat ?? 1;
+        if (!Number.isInteger(repeat) || repeat < 1) throw new Error('Repeat parameter must be a positive integer');
+        if (repeat > 100) throw new Error('Repeat parameter cannot exceed 100');
+        const keys = input.text.trim().split(/\s+/).filter(Boolean);
+        if (!keys.length) throw new Error('Text parameter must be a non-empty string for key action');
+        for (const k of keys) if (CifKeys.pageZoom(k)) throw new Error(CifKeys.zoomError(k));
+        let tokens;
+        try { tokens = CifKeys.parseKeys(keys); } catch (e) { throw new Error(`Error pressing key: no keys were pressed: ${e.message}`); }
+        const spec = keys.join(' ');
         const frameId = await focusedFrame(ctx, tab.id);
         const { note, report } = await act(ctx, tab, { frameId, kind: 'key', label: `Key: ${spec}` }, input,
-          () => agent(ctx, tab.id, 'key', [spec, repeat], { frameId, files: INPUT }));
+          () => agent(ctx, tab.id, 'key', [tokens, repeat], { frameId, files: INPUT }));
         const text = `Pressed ${keys.length} key${keys.length === 1 ? '' : 's'}: ${spec}${repeat > 1 ? ` (repeated ${repeat} times)` : ''}`;
         return { ...base, text: withNote(text, note) + report };
       }
@@ -1437,26 +1617,42 @@ const TOOLS = {
   async form_input(ctx, { tabId, ref, value }) {
     const tab = await requireTab(ctx, tabId);
     requireWeb(tab.url);
-    if (!ref) throw new Error('ref is required.');
+    if (!ref) throw new Error('ref parameter is required');
+    if (value === undefined || value === null) throw new Error('Value parameter is required');
     const p = await pointOf(ctx, tab, ref);
-    const { note, report } = await act(ctx, tab, { frameId: p.frameId, at: p.top, kind: 'click', label: 'Fill in' }, {},
-      () => agent(ctx, tab.id, 'formInput', [ref, value], { frameId: p.frameId, files: INPUT }));
+    const { note, report } = await act(ctx, tab, { frameId: p.frameId, at: p.top, kind: 'click', label: 'Fill in' }, {}, async () => {
+      let timer;
+      const noAnswer = new Promise((_, no) => { timer = setTimeout(() => no(new Error(FORM_NO_ANSWER)), FORM_MS); });
+      try {
+        return await Promise.race([agent(ctx, tab.id, 'formInput', [ref, value], { frameId: p.frameId, files: INPUT, guard: FORM_CLOSED }), noAnswer]);
+      } finally { clearTimeout(timer); }
+    });
+    if (note === undefined) throw new Error(FORM_CLOSED); // the page was replaced before it answered
     return { text: note + report, context: 'executed' };
   },
 
-  async get_page_text(ctx, { tabId }) {
+  async get_page_text(ctx, { tabId, max_chars }) {
     const tab = await requireTab(ctx, tabId);
     requireWeb(tab.url);
-    const { title, url, source, text: body } = await agent(ctx, tabId, 'pageText');
-    const clipped = body.length > MAX_TEXT ? body.slice(0, MAX_TEXT) + `\n\n[Truncated: ${body.length} characters in total]` : body;
-    return { text: `Title: ${title}\nURL: ${url}\nSource element: ${source}\n---\n${clipped}`, context: 'executed' };
+    const { title, url, source, fellBack, text: body } = await agent(ctx, tabId, 'pageText');
+    // Chrome: under 10 characters, after the fall back to <body>, is no text.
+    if (body.length < 10) throw new Error('No text content found. Page may contain only images, videos, or canvas-based content.');
+    // Chrome passes max_chars on as is (0 or a negative number then cuts everything); here anything but a positive number means the default.
+    const limit = Number.isFinite(max_chars) && max_chars >= 1 ? Math.floor(max_chars) : 50000;
+    let text = body;
+    if (body.length > limit) {
+      const cut = body.lastIndexOf('\n', limit);
+      text = `${body.slice(0, cut > limit * 0.8 ? cut : Math.max(0, limit))}\n\n[output truncated at ${limit} of ${body.length} characters. Pass a larger max_chars (default 50000) to see more, or use read_page with a ref_id to focus on a smaller section.]`;
+    }
+    const fell = fellBack ? " (the page's main content element had almost no text, so this is all of <body>. If what you expect is missing, the page may still be loading, or show it in a frame, canvas or video.)" : '';
+    return { text: `Title: ${title}\nURL: ${CifPrivacy.redactUrl(url)}\nSource element: ${source}${fell}\n---\n${text}`, context: 'executed' };
   },
 
   async javascript_tool(ctx, { tabId, text: code }) {
     const tab = await requireTab(ctx, tabId);
     requireWeb(tab.url);
     if (typeof code !== 'string') throw new Error('text (the JavaScript code) is required.');
-    return { text: await agent(ctx, tabId, 'evaluate', [code]), context: 'executed' };
+    return { text: await agent(ctx, tabId, 'evaluate', [code], { guard: PAGE_CHANGED }), context: 'executed' };
   },
 
   async read_console_messages(ctx, { tabId, pattern, onlyErrors = false, limit = 100, clear = false }) {
@@ -1507,7 +1703,7 @@ const TOOLS = {
       ctx.s.opened.set(tab.id, Date.now()); // Firefox selects and focuses it: not the user looking at it
       const win = await openWindow({ tabId: tab.id });
       tab.windowId = win.id;
-      await newGroup(win.id, tab.id).catch(() => {});
+      await newGroup(win.id, tab.id, ctx.s.project).catch(() => {});
       moved = ". The tab was moved to a window of its own, so the user's window keeps its size";
     }
     await browser.windows.update(tab.windowId, { width: w, height: h, state: 'normal' });
@@ -1562,21 +1758,6 @@ const TOOLS = {
     return { text: `Dropped image ${name} (${size}) ${p.label}`, context: 'executed' };
   },
 
-  async shortcuts_list(ctx, { tabId }, { host = {} } = {}) {
-    await requireTab(ctx, tabId);
-    const list = (host.shortcuts ?? []).map(({ id, command, description, isWorkflow }) => ({ id, command, description, isWorkflow }));
-    if (!list.length) return { text: 'No shortcuts found. Save a shortcut as a Markdown file in ~/.claude-in-firefox/shortcuts/<command>.md (optional front matter line "description: ...").', context: 'executed' };
-    return { text: JSON.stringify({ shortcuts: list }, null, 2), context: 'executed' };
-  },
-
-  async shortcuts_execute(ctx, { tabId, command, shortcutId }, { host = {} } = {}) {
-    const tab = await requireTab(ctx, tabId);
-    const want = String(command ?? shortcutId ?? '').replace(/^\//, '');
-    const sc = (host.shortcuts ?? []).find((x) => x.command === want || x.id === want);
-    if (!sc) throw new Error(`Shortcut "${want}" not found. Call shortcuts_list to see the available shortcuts.`);
-    return { text: `Shortcut /${sc.command} for tab ${tab.id} (${tab.url}). These are the user's saved instructions for this tab: carry them out now with the browser tools.\n\n${sc.prompt}`, context: 'executed' };
-  },
-
   async list_downloads(ctx, { limit = 10 }) {
     const n = Math.min(Math.max(Math.trunc(Number(limit)) || 10, 1), 50);
     const mine = [...downloads].filter(([, sid]) => sid === ctx.sid).map(([id]) => id).slice(-n).reverse();
@@ -1599,13 +1780,18 @@ const TOOLS = {
       const label = name === 'computer' ? `computer:${input.action}` : name;
       try {
         if (name === 'browser_batch') throw new Error('browser_batch cannot be nested.');
-        const r = await runOne(ctx, name, input, { batched: true, host: { shortcuts: host.shortcuts, files: host.items?.[i]?.files } });
+        const r = await runOne(ctx, name, input, { batched: true, host: { files: host.items?.[i]?.files } });
         if (ctx.tabId != null) last = ctx.tabId;
         pushText(content, `[${label}] ${r.text}`);
         for (const data of r.images ?? []) {
           imageBytes += data.length;
-          content.push(imageBytes <= IMAGE_BUDGET ? imageBlock(data, input.save_to_disk)
+          content.push(imageBytes <= IMAGE_BUDGET ? imageBlock(data)
             : textBlock('[Image left out: this batch already returns too many images. Take this screenshot in a separate call.]'));
+        }
+        for (const data of r.saved ?? []) {
+          imageBytes += data.length;
+          content.push(imageBytes <= IMAGE_BUDGET ? savedBlock(data)
+            : textBlock('[Saved copy left out: this batch already returns too many images. Take this screenshot with save_to_disk in a separate call.]'));
         }
         for (const t of r.extra ?? []) pushText(content, t);
       } catch (e) {
@@ -1681,12 +1867,13 @@ async function runOne(ctx, name, input, opts) {
   }
 }
 
-// `host` carries what only the MCP host may supply (file bytes, saved shortcuts), outside the model's input.
+// `host` carries what only the MCP host may supply (file bytes), outside the model's input.
 async function runTool(ctx, name, input, host = {}) {
   const { sid } = ctx;
   if (cancelled.has(ctx.key)) throw new Error('Cancelled: the call timed out while waiting for the previous one.');
   if (hold) throw new Error(HOLD_ERRORS[hold]);
   ctx.s = session(sid);
+  ctx.s.project ??= CifLabels.projectName(host.project);
   ctx.s.busy = (ctx.s.busy ?? 0) + 1;
   let r;
   try { r = await runOne(ctx, name, input, { host }); }
@@ -1700,7 +1887,8 @@ async function runTool(ctx, name, input, host = {}) {
   if (r.content) return { ...r, content: [...r.content, ...late] };
   const content = [textBlock(r.text)];
   if (r.context !== 'none') content.push(textBlock(await tabContext(ctx.s, r.context === 'executed' ? ctx.tabId : null)));
-  for (const data of r.images ?? []) content.push(imageBlock(data, input.save_to_disk));
+  for (const data of r.images ?? []) content.push(imageBlock(data));
+  for (const data of r.saved ?? []) content.push(savedBlock(data));
   if (r.nudge) content.push(textBlock(NUDGE));
   for (const t of r.extra ?? []) content.push(textBlock(t));
   content.push(...late);

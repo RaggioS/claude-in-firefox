@@ -11,18 +11,20 @@ if (!globalThis.__cifCursor && document.documentElement) {
     :host { all: initial; }
     .layer { position: fixed; inset: 0; pointer-events: none; overflow: hidden; }
     .cursor { position: absolute; left: 0; top: 0; width: 22px; height: 22px; opacity: 0;
-      transition: transform .15s ease-out, opacity .2s ease; filter: drop-shadow(0 1px 2px rgb(0 0 0 / .45)); }
+      transition: transform .18s cubic-bezier(.2,.7,.3,1), opacity .2s ease; filter: drop-shadow(0 1px 2px rgb(0 0 0 / .4)); }
     .cursor.on { opacity: 1; }
     .ripple { position: absolute; width: 36px; height: 36px; margin: -18px 0 0 -18px; border-radius: 50%;
-      border: 3px solid hsl(15 63% 60%); animation: ripple .6s ease-out forwards; }
+      border: 2px solid hsl(15 63% 60%); background: hsl(15 63% 60% / .18); animation: ripple .6s ease-out forwards; }
     @keyframes ripple { from { transform: scale(.3); opacity: 1; } to { transform: scale(1.6); opacity: 0; } }
     .label { position: absolute; left: 0; top: 0; max-width: 320px; padding: 5px 10px; border-radius: 8px;
-      background: hsl(20 14% 12% / .92); color: #fff; font: 500 12px/1.3 system-ui, -apple-system, sans-serif;
-      white-space: nowrap; overflow: hidden; text-overflow: ellipsis; opacity: 0; transition: opacity .2s ease, transform .15s ease-out; }
+      background: hsl(20 14% 11% / .9); color: hsl(30 20% 96%); border: 1px solid hsl(30 20% 96% / .12);
+      font: 500 12px/1.3 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; box-shadow: 0 4px 14px rgb(0 0 0 / .25);
+      white-space: nowrap; overflow: hidden; text-overflow: ellipsis; opacity: 0; transition: opacity .2s ease, transform .18s cubic-bezier(.2,.7,.3,1); }
     .label.on { opacity: 1; }
     .path { position: absolute; height: 3px; background: hsl(0 75% 55% / .85); transform-origin: 0 50%; border-radius: 2px;
       animation: fade 1.2s ease-out forwards; }
-    @keyframes fade { 70% { opacity: 1; } to { opacity: 0; } }`);
+    @keyframes fade { 70% { opacity: 1; } to { opacity: 0; } }
+    @media (prefers-reduced-motion: reduce) { .cursor, .label { transition: opacity .2s ease; } .ripple, .path { animation-duration: .01s; } }`);
   const hideSheet = new CSSStyleSheet();
   hideSheet.replaceSync('.layer { opacity: 0 !important; }');
   root.adoptedStyleSheets = [sheet];

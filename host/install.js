@@ -108,9 +108,16 @@ export function restoreRegistration(file) {
   if (file) reg('import', file);
 }
 
+// The shortcuts tools were removed (Chrome dropped them): an empty leftover folder goes, rmdir never touches
+// one that still holds the user's files. shortcut: remove this cleanup in 0.5.0, by then every install has run it.
+export function removeLegacyShortcutsDir(dir = CIF_DIR) {
+  try { fs.rmdirSync(path.join(dir, 'shortcuts')); } catch {}
+}
+
 // Without force, a newer live install keeps the host (an older plugin copy must not downgrade it).
 export function ensureNativeManifest({ force = false } = {}) {
   ensureDir();
+  removeLegacyShortcutsDir();
   const current = installedVersion();
   if (!force && current && newer(current, VERSION)) return { changed: false, manifest: manifestFile(), wrapper: wrapperFile() };
   fs.mkdirSync(manifestDir(), { recursive: true });

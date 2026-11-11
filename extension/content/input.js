@@ -5,10 +5,6 @@
 if (!globalThis.__cifInput) {
   const MODS = { ctrl: 'ctrlKey', control: 'ctrlKey', shift: 'shiftKey', alt: 'altKey', option: 'altKey', opt: 'altKey',
     cmd: 'metaKey', command: 'metaKey', meta: 'metaKey', win: 'metaKey', windows: 'metaKey', super: 'metaKey' };
-  const KEYS = { enter: 'Enter', return: 'Enter', esc: 'Escape', escape: 'Escape', backspace: 'Backspace', delete: 'Delete', del: 'Delete',
-    tab: 'Tab', space: ' ', up: 'ArrowUp', down: 'ArrowDown', left: 'ArrowLeft', right: 'ArrowRight', arrowup: 'ArrowUp',
-    arrowdown: 'ArrowDown', arrowleft: 'ArrowLeft', arrowright: 'ArrowRight', pageup: 'PageUp', page_up: 'PageUp',
-    pagedown: 'PageDown', page_down: 'PageDown', home: 'Home', end: 'End', insert: 'Insert' };
   const FOCUSABLE = 'a[href], button, input, select, textarea, summary, [tabindex], [contenteditable=""], [contenteditable="true"]';
   let hovered = null;
 
@@ -131,7 +127,7 @@ if (!globalThis.__cifInput) {
       const bulk = text.length > 400;
       if (bulk) insert(el, text);
       else for (const ch of text) {
-        if (ch === '\n') { pressKey('Enter', mods('')); continue; }
+        if (ch === '\n') { pressKey('Enter', mods(''), 'Enter'); continue; }
         const init = { key: ch, code: codeOf(ch), ...mods('') };
         if (fire(el, KeyboardEvent, 'keydown', init)) {
           fire(el, KeyboardEvent, 'keypress', { ...init, charCode: ch.charCodeAt(0) });
@@ -142,14 +138,14 @@ if (!globalThis.__cifInput) {
       return { value: '' };
     },
 
-    key(spec, repeat = 1) {
+    // Tokens come parsed from the background (extension/keys.js).
+    key(tokens, repeat = 1) {
       const notes = new Set();
       for (let i = 0; i < repeat; i++) {
-        for (const token of String(spec).trim().split(/\s+/)) {
-          const parts = token.split('+');
-          const raw = parts.pop();
-          const key = KEYS[raw.toLowerCase()] ?? (raw.length === 1 ? raw : raw[0].toUpperCase() + raw.slice(1));
-          const note = pressKey(key, mods(parts.join('+')));
+        for (const t of tokens) {
+          const m = { ctrlKey: false, shiftKey: false, altKey: false, metaKey: false };
+          for (const k of t.mods ?? []) m[{ Control: 'ctrlKey', Shift: 'shiftKey', Alt: 'altKey', Meta: 'metaKey' }[k]] = true;
+          const note = t.text !== undefined ? pressKey(t.text, m) : pressKey(t.key, m, t.code);
           if (note) notes.add(note);
         }
       }
@@ -222,34 +218,67 @@ if (!globalThis.__cifInput) {
       return { value: '' };
     },
 
-    // Result texts follow Claude in Chrome: `Set text value to "x" (previous: "")`, `Set date to "x" (previous: y)`.
-    formInput(ref, value) {
+    // Result texts follow Claude in Chrome 1.0.106: `Set text value to "x" (previous: "")`, `Checkbox checked (previous: unchecked)`.
+    async formInput(ref, value) {
       const el = globalThis.__cifA11y?.resolve(ref);
       if (!el) return { error: `No element found with reference: "${ref}". The element may have been removed from the page.` };
+      const rect = el.getBoundingClientRect();
+      el.scrollIntoView({ behavior: 'instant', block: rect.bottom <= 0 || rect.top >= innerHeight ? 'center' : 'nearest', inline: rect.right <= 0 || rect.left >= innerWidth ? 'center' : 'nearest' });
+      // Passwords, hidden fields and one-time or card codes never come back in the result.
+      const secret = el.tagName === 'INPUT' && (el.type === 'password' || el.type === 'hidden')
+        || /\b(current-password|new-password|one-time-code|cc-number|cc-csc|cc-exp)\b/.test((el.getAttribute('autocomplete') || '').toLowerCase());
+      const shown = (v) => (secret ? '[redacted]' : String(v));
       if (el.tagName === 'SELECT') {
         const want = String(value);
-        const opt = [...el.options].find((o) => o.value === want) ?? [...el.options].find((o) => o.textContent.trim() === want)
-          ?? [...el.options].find((o) => o.textContent.trim().toLowerCase().includes(want.toLowerCase()));
-        if (!opt) return { error: `Option "${want}" not found. Available options: ${[...el.options].map((o) => `"${o.textContent.trim()}"`).slice(0, 30).join(', ')}` };
-        const previous = el.selectedOptions[0]?.textContent.trim() ?? '';
+        const opts = [...el.options];
+        const opt = opts.find((o) => o.value === want) ?? opts.find((o) => o.textContent.trim() === want)
+          ?? opts.find((o) => o.textContent.trim().toLowerCase().includes(want.toLowerCase()));
+        if (!opt) return { error: `Option "${shown(want)}" not found. Available options: ${secret ? '[redacted]' : opts.slice(0, 30).map((o) => `"${o.text}" (value: "${o.value}")`).join(', ')}` };
+        const previous = el.value;
         el.focus({ preventScroll: true });
         opt.selected = true;
         fire(el, Event, 'input', {});
         fire(el, Event, 'change', {});
-        return { value: `Selected option "${opt.textContent.trim()}" (previous: "${previous}")` };
+        return { value: `Selected option "${shown(want)}" in dropdown (previous: "${shown(previous)}")` };
       }
-      if (el.type === 'checkbox' || el.type === 'radio' || el.getAttribute('role') === 'checkbox' || el.getAttribute('role') === 'switch') {
-        const want = value === true || value === 'true' || value === 1 || value === 'on';
-        const current = el.checked ?? el.getAttribute('aria-checked') === 'true';
-        if (current !== want) el.click();
-        return { value: `Set ${el.type === 'radio' ? 'radio' : 'checkbox'} to ${want} (previous: ${current})` };
+      const role = el.getAttribute('role');
+      const isBox = el.type === 'checkbox' || role === 'checkbox' || role === 'switch';
+      if (isBox || el.type === 'radio') {
+        const radio = el.type === 'radio';
+        const name = radio ? 'radio button' : 'checkbox';
+        const want = radio || value === true || value === 'true' || value === 1 || value === 'on';
+        const checked = () => el.checked ?? el.getAttribute('aria-checked') === 'true';
+        const mixed = () => !radio && (el.indeterminate || el.getAttribute('aria-checked') === 'mixed');
+        const word = (c) => (c ? 'checked' : 'unchecked');
+        const previous = radio ? (checked() ? 'selected' : 'not selected') : mixed() ? 'mixed' : word(checked());
+        if (!radio && mixed() && checked() === want) {
+          return { error: `The checkbox is shown as mixed, and a click would make it ${word(!want)}. To make it ${word(want)}, set it to ${!want} first, then ${want}.` };
+        }
+        const ok = () => (radio ? checked() : checked() === want && !mixed());
+        const why = () => (radio ? 'is still not selected' : `${mixed() ? 'is shown as mixed' : `is ${word(checked())}`}, not ${word(want)}`);
+        const failure = await clickToState(el, name, ok, why);
+        if (failure) return failure;
+        return { value: radio ? `Radio button selected (previous: ${previous})` : `Checkbox ${word(checked())} (previous: ${previous})` };
       }
       const str = String(value);
-      const previous = el.type === 'password' ? '••••' : el.isContentEditable ? el.textContent : el.value ?? '';
-      if (el.tagName === 'INPUT' && /^(date|time|datetime-local|month|week|number|range|color)$/.test(el.type)) {
+      const previous = el.isContentEditable ? el.textContent : el.value ?? '';
+      if (el.tagName === 'INPUT' && /^(date|time|datetime-local|month|week)$/.test(el.type)) {
         el.focus({ preventScroll: true });
         setNativeValue(el, str);
-        return { value: `Set ${el.type} to "${str}" (previous: ${previous})` };
+        return { value: `Set ${el.type} to "${shown(el.value)}" (previous: ${shown(previous)})` };
+      }
+      if (el.tagName === 'INPUT' && el.type === 'range') {
+        const n = Number(value);
+        if (Number.isNaN(n)) return { error: 'Range input requires a numeric value' };
+        el.focus({ preventScroll: true });
+        setNativeValue(el, String(n));
+        return { value: `Set range to ${shown(Number(el.value))} (previous: ${shown(Number(previous))})` };
+      }
+      if (el.tagName === 'INPUT' && el.type === 'number') {
+        if (Number.isNaN(Number(value)) && value !== '') return { error: 'Number input requires a numeric value' };
+        el.focus({ preventScroll: true });
+        setNativeValue(el, str);
+        return { value: `Set number input to ${shown(el.value)} (previous: ${shown(previous)})` };
       }
       if (isText(el)) {
         el.focus({ preventScroll: true });
@@ -258,15 +287,45 @@ if (!globalThis.__cifInput) {
         if (!str) document.execCommand('delete'); else insert(el, str);
         if (!el.isContentEditable && el.value !== str) setNativeValue(el, str);
         fire(el, Event, 'change', {});
-        return { value: `Set text value to "${str}" (previous: "${previous}")` };
+        const kind = el.isContentEditable ? 'text' : el.tagName === 'TEXTAREA' ? 'textarea' : el.type || 'text';
+        return { value: `Set ${kind} value to "${shown(el.isContentEditable ? el.textContent : el.value)}" (previous: "${shown(previous)}")` };
       }
       if ('value' in el) {
         setNativeValue(el, str);
-        return { value: `Set value to "${str}" (previous: "${previous}")` };
+        return { value: `Set value to "${shown(str)}" (previous: "${shown(previous)}")` };
       }
       return { error: `Element ${ref} (${describe(el)}) is not a form field.` };
     },
   };
+
+  // Clicks a checkbox or radio button that is not yet in the wanted state and checks the result: the page may
+  // refuse the change, redraw the control, or start to navigate away (Chrome's three outcomes). Null when ok.
+  const busyBoxes = (globalThis.__cifBusy ??= new WeakSet());
+  async function clickToState(el, name, ok, why) {
+    if (!ok() && (el.matches(':disabled') || el.getAttribute('aria-disabled') === 'true')) return { error: `The ${name} is disabled, so it can't be changed.` };
+    if (busyBoxes.has(el)) return { error: `Another form_input call is still changing this ${name}. Take a screenshot to see its state before trying again.` };
+    let left = false;
+    let wake = () => {};
+    const leaving = (e) => { if (e.isTrusted) { left = true; wake(); } };
+    addEventListener('beforeunload', leaving);
+    addEventListener('pagehide', leaving);
+    busyBoxes.add(el);
+    try {
+      el.focus({ preventScroll: true });
+      if (!ok()) el.click();
+      const until = performance.now() + 750;
+      while (!ok() && !left && el.isConnected && performance.now() < until) await new Promise((r) => { wake = r; setTimeout(r, 50); });
+    } finally {
+      busyBoxes.delete(el);
+      removeEventListener('beforeunload', leaving);
+      removeEventListener('pagehide', leaving);
+    }
+    if (!el.isConnected) return { value: `The ${name} is no longer on the page after the click. The page may have redrawn it, so read the page again to see the result.` };
+    if (ok()) return null;
+    return left
+      ? { error: `Clicked the ${name}, but it was not in the wanted state when the page began to navigate away. Take a screenshot to see the result.` }
+      : { error: `After the click, the ${name} ${why()}. The page may have refused the change or may still be updating. Take a screenshot before trying again.` };
+  }
 
   function codeOf(ch) {
     if (/^[a-z]$/i.test(ch)) return 'Key' + ch.toUpperCase();
@@ -302,9 +361,9 @@ if (!globalThis.__cifInput) {
   }
 
   // Keydown/keyup plus the browser's default action when the page does not cancel it.
-  function pressKey(key, m) {
+  function pressKey(key, m, code = codeOf(key)) {
     const el = deepActive() ?? document.body;
-    const init = { key, code: KEYS[key.toLowerCase()] ? key : codeOf(key), ...m };
+    const init = { key, code, ...m };
     let note = '';
     if (fire(el, KeyboardEvent, 'keydown', init)) note = defaultAction(el, key, m);
     fire(deepActive() ?? el, KeyboardEvent, 'keyup', init);

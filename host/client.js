@@ -1,7 +1,7 @@
 // MCP-side connection to a profile's native host socket. Connects lazily, reconnects on next call.
 import net from 'node:net';
 import { encodeLine, lineDecoder } from './framing.js';
-import { listProfiles, socketPath } from './paths.js';
+import { listProfiles, socketPath, browserName } from './paths.js';
 import { NONCE_RE, newNonce, proof, proofMatches } from './auth.js';
 
 const NOT_CONNECTED = 'Firefox is not connected. Make sure Firefox is running with the Claude for Firefox extension enabled (run `cif doctor` to check the setup).';
@@ -69,7 +69,7 @@ export class BrowserClient {
       const live = await liveProfiles();
       if (!live.length) throw new Error(NOT_CONNECTED);
       if (live.length > 1) {
-        throw new Error(`Several Firefox browsers are connected (${live.map((p) => `"${p.label}"`).join(', ')}) and none is selected for this session. Call list_connected_browsers, ask the user which one to use, then call select_browser (or switch_browser to let the user pick in Firefox).`);
+        throw new Error(`Several Firefox browsers are connected (${live.map((p) => `"${browserName(p)}"`).join(', ')}) and none is selected for this session. Call list_connected_browsers, ask the user which one to use, then call select_browser (or switch_browser to let the user pick in Firefox).`);
       }
       target = live[0];
     }
@@ -137,7 +137,7 @@ export class BrowserClient {
             if (msg.type !== 'response' || msg.id !== 1) return;
             if (msg.error) return fail();
             clearTimeout(timer);
-            resolve({ profileId: p.profileId, label: msg.result?.label ?? p.label });
+            resolve({ profileId: p.profileId, label: browserName({ ...p, label: msg.result?.label ?? p.label }) });
           }, { timeoutMs: 5000 }).then((s) => {
             if (over) return s.destroy();
             sockets.push(s);

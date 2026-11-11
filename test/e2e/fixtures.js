@@ -17,6 +17,15 @@ setInterval(() => { new Image().src = '/api/probe?d=' + encodeURIComponent(JSON.
 </script>`)],
   '/plain': [{}, page('Plain fixture', `<script>window.pageVar = 42; console.log('early-plain');</script>
 <main><h1>Fixture heading</h1><article>${ARTICLE}</article></main><div style="height:2500px"></div>`)],
+  // Chrome 1.0.106 behaviour: a ref whose element disappears, a checkbox the page refuses, a page with unsaved changes.
+  '/chrome106': [{}, page('Chrome 106 fixture', `<main><h1>Chrome 106</h1>
+<button id="vanish">Vanishing button</button>
+<label><input type="checkbox" id="stubborn" onclick="event.preventDefault()"> Stubborn box</label>
+<label><input type="checkbox" id="plain"> Plain box</label>
+<input id="pw" type="password" aria-label="Secret field">
+<p>${'Long line of text. '.repeat(400)}</p></main>`)],
+  '/tiny': [{}, page('Tiny fixture', '<p>too short</p>')], // under 10 characters of text
+  '/unsaved': [{}, page('Unsaved fixture', `<h1>Unsaved changes page</h1><script>addEventListener('beforeunload', (e) => { e.preventDefault(); e.returnValue = ''; });</script>`)],
   '/csp': [{ 'Content-Security-Policy': "script-src 'self'; style-src 'self'" }, page('CSP fixture', '<h1 id="t">Strict CSP</h1>')],
   '/style-csp': [{ 'Content-Security-Policy': "style-src 'self'" }, page('Style CSP fixture', '<h1>Strict style CSP</h1>')],
   '/redirect': [{ Location: 'http://127.0.0.1:8765/plain' }, '', 302],
@@ -31,6 +40,9 @@ setInterval(() => { new Image().src = '/api/probe?d=' + encodeURIComponent(JSON.
   '/bye': [{}, page('Bye fixture', `<h1>Bye</h1><script>addEventListener('pagehide', () => navigator.sendBeacon('/api/bye'));</script>`)],
   '/bye-login': [{}, page('Bye login fixture', `<form><label>Password <input type="password"></label></form><script>addEventListener('pagehide', () => navigator.sendBeacon('/api/bye'));</script>`)],
   '/opener': [{}, page('Opener fixture', '<a id="pop" href="/plain" target="_blank" style="display:block;padding:40px">Open in a new tab</a>')],
+  // A tab of the session that opens a window of its own a second after its button is clicked, and a page that keeps changing for two seconds.
+  '/opener-timer': [{}, page('Timer opener fixture', `<button id="arm" onclick="setTimeout(() => window.open('/plain'), 1000)">Open soon</button>`)],
+  '/busy': [{}, page('Busy fixture', `<button id="go" onclick="let n = 0; const t = setInterval(() => { document.body.append(document.createElement('p')).textContent = 'tick ' + n; if (++n > 10) clearInterval(t); }, 200)">Keep changing</button>`)],
   '/child': [{}, page('Child', '<button id="inner" onclick="this.textContent=\'inner clicked\'">Inner button</button>')],
   '/data.json': [{ 'Content-Type': 'application/json; charset=utf-8' }, '{"items":[1,2]}'],
   '/data-utf8.json': [{ 'Content-Type': 'application/json' }, '{"city":"città","note":"naïve café"}'], // no charset: UTF-8 by definition
@@ -57,6 +69,10 @@ setInterval(() => { new Image().src = '/api/probe?d=' + encodeURIComponent(JSON.
 <div id="drop" style="width:300px;height:120px;border:2px dashed #333" ondragover="event.preventDefault()" ondrop="event.preventDefault(); document.getElementById('out').textContent = 'dropped:' + [...event.dataTransfer.files].map((f) => f.name + ':' + f.type).join(',')">Drop here</div>
 <p id="out"></p></main>`)],
   '/alert-load': [{}, page('Alert fixture', "<h1>Alert</h1><script>alert('Welcome')</script>")],
+  // The hooks go into the top document only: a dialog in a frame is one nobody answers.
+  '/alert-frame': [{}, page('Frame alert fixture', '<h1>Frame</h1><iframe src="/alert-load"></iframe>')],
+  // A page that takes long to arrive: slow, but never held by a dialog.
+  '/slow-page': [{}, page('Slow fixture', '<h1>Slow</h1>'), 200, 7000],
   '/login': [{}, page('Login fixture', '<main><h1>Sign in</h1><form><label>Email <input type="email"></label><label>Password <input type="password"></label></form></main>')],
   '/file.txt': [{ 'Content-Type': 'text/plain', 'Content-Disposition': 'attachment; filename="report.txt"' }, 'fixture file'],
 };
@@ -84,8 +100,10 @@ export function startFixtures(port = 8765) {
     }
     if (!r && req.url !== '/api/slow') { res.writeHead(404); return res.end(); }
     if (req.url === '/api/slow') { setTimeout(() => { res.writeHead(200, { 'Content-Type': 'application/json' }); res.end('{}'); }, 400); return; }
-    res.writeHead(r[2] ?? 200, { 'Content-Type': 'text/html; charset=utf-8', ...r[0] });
-    res.end(r[1]);
+    setTimeout(() => {
+      res.writeHead(r[2] ?? 200, { 'Content-Type': 'text/html; charset=utf-8', ...r[0] });
+      res.end(r[1]);
+    }, r[3] ?? 0);
   });
   return new Promise((resolve) => server.listen(port, '127.0.0.1', () => resolve(server)));
 }

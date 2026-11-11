@@ -19,8 +19,12 @@ export const TOOLS = [
   },
   {
     name: 'tabs_create_mcp',
-    description: 'Creates a new empty tab in the MCP tab group. CRITICAL: You must get the context using tabs_context_mcp at least once before using other browser automation tools so you know what tabs exist. Tabs you create are yours to clean up: close each one with tabs_close_mcp as soon as you no longer need it, and close any that remain before finishing your task. Leave a tab open only if the user asked to see it or wants it kept open.',
-    inputSchema: { type: 'object', properties: {}, required: [] },
+    description: 'Creates a new empty tab in the MCP tab group. CRITICAL: You must get the context using tabs_context_mcp at least once before using other browser automation tools so you know what tabs exist. Tabs you create are yours to clean up: close each one with tabs_close_mcp as soon as you no longer need it, and close any that remain before finishing your task. Leave a tab open only if the user asked to see it or wants it kept open. Pass url to open that page in the new tab right away.',
+    inputSchema: {
+      type: 'object',
+      properties: { url: { type: 'string', description: 'Optional URL to open in the new tab right away (same rules as navigate). Without it the tab is empty.' } },
+      required: [],
+    },
   },
   {
     name: 'tabs_close_mcp',
@@ -39,6 +43,7 @@ export const TOOLS = [
       properties: {
         url: { type: 'string', description: 'The URL to navigate to. Can be provided with or without protocol (defaults to https://). Use "forward" to go forward in history or "back" to go back in history.' },
         tabId: { type: 'number', description: 'Tab ID to navigate. Must be a tab in the current group. If omitted for URL navigation when calling navigate standalone, tabs_context_mcp{createIfEmpty:true} is called for you. Required for url:"back"/"forward" and for navigate (and other tools that act on a page) inside browser_batch.' },
+        force: { type: 'boolean', description: 'If the page shows a "Leave site?" dialog because of unsaved changes, discard those changes and navigate anyway. Defaults to false: navigation is blocked and an error is returned so you can decide first.' },
       },
       required: ['url'],
     },
@@ -70,15 +75,22 @@ export const TOOLS = [
         scroll_direction: { type: 'string', enum: ['up', 'down', 'left', 'right'], description: 'The direction to scroll. Required for `scroll`.' },
         start_coordinate: { type: 'array', items: { type: 'number' }, minItems: 2, maxItems: 2, description: '(x, y): The starting coordinates for `left_click_drag`.' },
         tabId: { type: 'number', description: "Tab ID to execute the action on. Must be a tab in the current group. Use tabs_context_mcp first if you don't have a valid tab ID." },
-        text: { type: 'string', description: 'The text to type (for `type` action) or the key(s) to press (for `key` action). For `key` action: Provide space-separated keys (e.g., "Backspace Backspace Delete"). Supports keyboard shortcuts using the platform\'s modifier key (use "cmd" on Mac, "ctrl" on Windows/Linux, e.g., "cmd+a" or "ctrl+a" for select all).' },
+        text: { type: 'string', description: 'The text to type (for `type` action) or the key(s) to press (for `key` action). For `key` action: Provide space-separated keys (e.g., "Backspace Backspace Delete"). Supports keyboard shortcuts using the platform\'s modifier key (use "cmd" on Mac, "ctrl" on Windows/Linux, e.g., "cmd+a" or "ctrl+a" for select all). Page zoom shortcuts (e.g. "cmd+=", "ctrl+-", "cmd+0") are not supported and will return an error - use the `zoom` action to magnify a region of the page instead.' },
       },
       required: ['action', 'tabId'],
     },
   },
   {
     name: 'get_page_text',
-    description: "Extract raw text content from the page, prioritizing article content. Ideal for reading articles, blog posts, or other text-heavy pages. Returns plain text without HTML formatting. If you don't have a valid tab ID, use tabs_context_mcp first to get available tabs.",
-    inputSchema: { type: 'object', properties: { tabId: tabId('extract text from') }, required: ['tabId'] },
+    description: "Extract raw text content from the page, prioritizing article content. Ideal for reading articles, blog posts, or other text-heavy pages. Returns plain text without HTML formatting. If you don't have a valid tab ID, use tabs_context_mcp first to get available tabs. Output is limited to 50000 characters by default; if it exceeds the limit it is truncated with a note giving the full size.",
+    inputSchema: {
+      type: 'object',
+      properties: {
+        tabId: tabId('extract text from'),
+        max_chars: { type: 'number', description: 'Maximum characters for output (default: 50000). Set to a higher value if your client can handle large outputs.' },
+      },
+      required: ['tabId'],
+    },
   },
   {
     name: 'javascript_tool',
@@ -260,24 +272,6 @@ export const TOOLS = [
     name: 'switch_browser',
     description: "Send a connection request to every connected Firefox browser and wait (up to 2 minutes) for the user to click the 'Claude for Firefox' notification in the one they want to use. Use this when the user wants to pick the browser themselves from inside Firefox rather than choosing from a list; otherwise prefer select_browser with a known deviceId.",
     inputSchema: { type: 'object', properties: {}, required: [] },
-  },
-  {
-    name: 'shortcuts_list',
-    description: 'List all available shortcuts and workflows (shortcuts and workflows are interchangeable). Returns shortcuts with their commands, descriptions, and whether they are workflows. Use shortcuts_execute to run a shortcut or workflow. Shortcuts are Markdown files in ~/.claude-in-firefox/shortcuts/.',
-    inputSchema: { type: 'object', properties: { tabId: tabId('list shortcuts from') }, required: ['tabId'] },
-  },
-  {
-    name: 'shortcuts_execute',
-    description: "Execute a shortcut or workflow on the current tab (shortcuts and workflows are interchangeable). Use shortcuts_list first to see available shortcuts. Firefox has no side panel agent: the result returns the shortcut's instructions bound to the tab, and you carry them out yourself right away.",
-    inputSchema: {
-      type: 'object',
-      properties: {
-        command: { type: 'string', description: "The command name of the shortcut to execute (e.g., 'debug', 'summarize'). Do not include the leading slash." },
-        shortcutId: { type: 'string', description: 'The ID of the shortcut to execute' },
-        tabId: tabId('execute the shortcut on'),
-      },
-      required: ['tabId'],
-    },
   },
   {
     name: 'browser_batch',

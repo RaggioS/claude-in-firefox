@@ -16,17 +16,23 @@ if (globalThis.__cifIndicator?.alive()) {
   const sheet = new CSSStyleSheet();
   sheet.replaceSync(`
     .frame { position: fixed; inset: 0; pointer-events: none;
-      box-shadow: inset 0 0 0 3px hsl(15 63% 60% / .9), inset 0 0 24px hsl(15 63% 60% / .35);
-      animation: pulse 2.4s ease-in-out infinite; }
-    .pill { position: fixed; bottom: 14px; left: 50%; transform: translateX(-50%); pointer-events: auto;
-      display: flex; align-items: center; gap: 10px; padding: 7px 8px 7px 14px; border-radius: 999px;
-      background: hsl(20 14% 12% / .92); color: #fff; font: 500 13px/1 system-ui, -apple-system, sans-serif;
-      box-shadow: 0 6px 24px rgb(0 0 0 / .25); }
-    .dot { width: 8px; height: 8px; border-radius: 50%; background: hsl(15 63% 60%); animation: pulse 1.2s ease-in-out infinite; }
-    button { all: unset; cursor: pointer; padding: 5px 12px; border-radius: 999px; background: hsl(0 0% 100% / .14);
-      transition: background .15s ease; }
-    button:hover { background: hsl(0 70% 55%); }
-    @keyframes pulse { 50% { opacity: .55; } }`);
+      box-shadow: inset 0 0 0 2px hsl(15 63% 60% / .85), inset 0 0 28px hsl(15 63% 60% / .28);
+      animation: breathe 3s ease-in-out infinite; }
+    .pill { position: fixed; bottom: 16px; left: 50%; transform: translateX(-50%); pointer-events: auto;
+      display: flex; align-items: center; gap: 10px; padding: 6px 6px 6px 14px; border-radius: 999px;
+      background: hsl(20 14% 11% / .9); color: hsl(30 20% 96%); border: 1px solid hsl(30 20% 96% / .12);
+      font: 500 13px/1 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; letter-spacing: .005em;
+      backdrop-filter: blur(8px); box-shadow: 0 8px 28px rgb(0 0 0 / .28);
+      animation: rise .25s ease-out; }
+    .dot { width: 8px; height: 8px; border-radius: 50%; background: hsl(15 63% 60%); animation: breathe 1.4s ease-in-out infinite; }
+    button { all: unset; cursor: pointer; padding: 6px 12px; border-radius: 999px; background: hsl(30 20% 96% / .14);
+      font-weight: 600; transition: background-color .15s ease, transform .1s ease; }
+    button:hover { background: hsl(0 70% 52%); }
+    button:active { transform: scale(.96); }
+    button:focus-visible { outline: 2px solid hsl(15 63% 68%); outline-offset: 2px; }
+    @keyframes breathe { 50% { opacity: .6; } }
+    @keyframes rise { from { opacity: 0; transform: translate(-50%, 8px); } }
+    @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }`);
   // Hiding for the model's screenshots swaps a sheet inside the closed shadow root and uses opacity (hit
   // testing unchanged): nothing the page can observe.
   const hideSheet = new CSSStyleSheet();
