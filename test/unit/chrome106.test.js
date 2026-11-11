@@ -19,11 +19,39 @@ const err = (tokens) => { try { CifKeys.parseKeys(tokens); } catch (e) { return 
 test('keys: valid tokens', () => {
   const [enter, combo, plus, text] = CifKeys.parseKeys(['Return', 'cmd+shift+a', 'shift++', 'é']);
   assert.deepEqual([enter.key, enter.code], ['Enter', 'Enter']);
-  assert.deepEqual([combo.key, combo.code, [...combo.mods]], ['a', 'KeyA', ['Meta', 'Shift']]);
+  assert.deepEqual([combo.key, combo.code, [...combo.mods]], ['A', 'KeyA', ['Meta', 'Shift']]); // shift held: the capital letter
   assert.deepEqual([plus.key, [...plus.mods]], ['+', ['Shift']]);
   assert.equal(text.text, 'é');
   assert.deepEqual(CifKeys.parseKeys(['shift', 'shift']).map((k) => k.lone), [true, true]);
   assert.equal(CifKeys.parseKeys(['PageDown'])[0].key, 'PageDown');
+});
+
+test('keys: shift with a letter sends the capital, other modifiers keep the letter', () => {
+  const key = (t) => CifKeys.parseKeys([t])[0].key;
+  assert.equal(key('shift+a'), 'A');
+  assert.equal(key('ctrl+shift+z'), 'Z');
+  assert.equal(key('ctrl+a'), 'a');
+  assert.equal(key('shift+tab'), 'Tab');
+  assert.equal(key('shift+1'), '1');
+});
+
+test('ui.css: button text reaches 4.5:1 on its fill, light and dark', () => {
+  const css = fs.readFileSync(new URL('../../extension/ui.css', import.meta.url), 'utf8');
+  const rgb = (h, s, l) => { s /= 100; l /= 100; const f = (n) => { const k = (n + h / 30) % 12; return l - s * Math.min(l, 1 - l) * Math.max(-1, Math.min(k - 3, 9 - k, 1)); }; return [f(0), f(8), f(4)]; };
+  const color = (v) => (v === '#fff' ? [1, 1, 1] : rgb(...v.match(/hsl\((\d+) (\d+)% (\d+)%\)/).slice(1).map(Number)));
+  const lum = (c) => { const [r, g, b] = c.map((x) => (x <= 0.03928 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4)); return 0.2126 * r + 0.7152 * g + 0.0722 * b; };
+  const ratio = (a, b) => { const [hi, lo] = [lum(a), lum(b)].sort((x, y) => y - x); return (hi + 0.05) / (lo + 0.05); };
+  const light = css.slice(0, css.indexOf('@media (prefers-color-scheme: dark)'));
+  const dark = css.slice(css.indexOf('@media (prefers-color-scheme: dark)'), css.indexOf('* { box-sizing'));
+  const get = (block, name) => block.match(new RegExp(`--${name}: ([^;]+?);`))[1];
+  for (const [block, name] of [[light, 'light'], [dark, 'dark']]) {
+    const on = color(get(block, 'on-fill'));
+    for (const fill of ['fill', 'fill-hover', 'danger']) {
+      const c = color(get(block, fill));
+      assert.ok(ratio(on, c) >= 4.5, `${name} ${fill}: ${ratio(on, c).toFixed(2)}`);
+    }
+  }
+  assert.ok(ratio(color('hsl(30 25% 98%)'), color(get(light, 'ok'))) >= 4.5);
 });
 
 test('keys: Chrome error texts', () => {
@@ -65,6 +93,24 @@ test('privacy: userinfo and secret-looking parameters are redacted, others kept 
   assert.equal(r('https://e.com/p?token='), 'https://e.com/p?token=');
   assert.equal(r('about:blank'), 'about:blank');
   assert.equal(r(''), '');
+});
+
+test('privacy: `;` separates parameters, matrix parameters, pw and pin, URLs inside values', () => {
+  const r = CifPrivacy.redactUrl;
+  assert.equal(r('https://e.com/p?a=1;token=x;b=2'), 'https://e.com/p?a=1;token=REDACTED;b=2');
+  assert.equal(r('https://e.com/p?a=1&sid=x;b=2'), 'https://e.com/p?a=1&sid=REDACTED;b=2');
+  assert.equal(r('https://e.com/app;jsessionid=ABC123/page;lang=en?x=1'), 'https://e.com/app;jsessionid=REDACTED/page;lang=en?x=1');
+  assert.equal(r('https://e.com/app;jsessionid=ABC123'), 'https://e.com/app;jsessionid=REDACTED');
+  assert.equal(r('https://e.com/a;b=1'), 'https://e.com/a;b=1');
+  assert.equal(r('https://jsessionid=1;x.com/'), 'https://jsessionid=1;x.com/'); // not the path
+  for (const n of ['pw', 'pin', 'PIN', 'user_pin']) assert.equal(r(`https://e.com/?${n}=1234&o=1`), `https://e.com/?${n}=REDACTED&o=1`, n);
+  assert.equal(r('https://e.com/?pinned=1&spin=2'), 'https://e.com/?pinned=1&spin=2');
+  // A URL as a value: clean, encoded or not, one level deep
+  assert.equal(r('https://e.com/login?next=https://a.com/cb?token=abc'), 'https://e.com/login?next=https://a.com/cb?token=REDACTED');
+  assert.equal(r('https://e.com/login?next=https%3A%2F%2Fa.com%2Fcb%3Ftoken%3Dabc%26x%3D1'), 'https://e.com/login?next=https%3A%2F%2Fa.com%2Fcb%3Ftoken%3DREDACTED%26x%3D1');
+  assert.equal(r('https://e.com/login?next=https://u:p@a.com/x'), 'https://e.com/login?next=https://REDACTED@a.com/x');
+  assert.equal(r('https://e.com/login?next=https%3A%2F%2Fa.com%2Fcb%3Fq%3D1'), 'https://e.com/login?next=https%3A%2F%2Fa.com%2Fcb%3Fq%3D1'); // nothing to hide: untouched
+  assert.equal(r('https://e.com/?u=https%3A%2F%2Fa.com%2F%3Fr%3Dhttps%253A%252F%252Fb.com%252F%253Ftoken%253Dz'), 'https://e.com/?u=https%3A%2F%2Fa.com%2F%3Fr%3Dhttps%253A%252F%252Fb.com%252F%253Ftoken%253Dz', 'only one level deep');
 });
 
 test('privacy: one name rule for tab lists and the network log', () => {

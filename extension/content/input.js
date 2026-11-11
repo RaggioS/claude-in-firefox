@@ -302,7 +302,7 @@ if (!globalThis.__cifInput) {
   // refuse the change, redraw the control, or start to navigate away (Chrome's three outcomes). Null when ok.
   const busyBoxes = (globalThis.__cifBusy ??= new WeakSet());
   async function clickToState(el, name, ok, why) {
-    if (!ok() && el.matches(':disabled')) return { error: `The ${name} is disabled, so it can't be changed.` };
+    if (!ok() && (el.matches(':disabled') || el.getAttribute('aria-disabled') === 'true')) return { error: `The ${name} is disabled, so it can't be changed.` };
     if (busyBoxes.has(el)) return { error: `Another form_input call is still changing this ${name}. Take a screenshot to see its state before trying again.` };
     let left = false;
     let wake = () => {};

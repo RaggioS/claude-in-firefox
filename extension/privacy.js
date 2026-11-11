@@ -8,7 +8,7 @@ var CifPrivacy = (() => {
   // Last word of the name (key, sig, sid, ...) or a substring of the joined name (token, secret, session, ...).
   // `strict` (network log) also counts any word of the name and the words state, hash and mac, erring on redaction;
   // tab lists leave such parameters alone (state=open, ...).
-  const WORDS = new Set(['code', 'key', 'auth', 'sig', 'otp', 'totp', 'pwd', 'pass', 'sid', 'jwt']);
+  const WORDS = new Set(['code', 'key', 'auth', 'sig', 'otp', 'totp', 'pwd', 'pw', 'pin', 'pass', 'sid', 'jwt']);
   const STRICT_WORDS = new Set([...WORDS, 'state', 'hash', 'mac']);
   const PARTS = ['token', 'secret', 'passw', 'passcode', 'passphrase', 'credential', 'apikey', 'authcode', 'authkey', 'authoriz', 'oauth', 'otpcode',
     'saml', 'signature', 'session', 'sessid', 'cookie', 'csrf', 'xsrf', 'verif', 'xamz', 'xgoog', 'keypairid', 'privatekey', 'accesskey', 'oobcode',
@@ -28,25 +28,47 @@ var CifPrivacy = (() => {
     return strict && words.some((w) => STRICT_WORDS.has(singular(w)));
   }
 
-  // `a=1&token=x` becomes `a=1&token=REDACTED`
-  const params = (str) => str.split('&').map((p) => {
-    const i = p.indexOf('=');
-    return i > 0 && p.length > i + 1 && secretName(p.slice(0, i)) ? `${p.slice(0, i)}=REDACTED` : p;
-  }).join('&');
+  const isUrl = (v) => /^[a-z][a-z0-9+.-]*:\/\//i.test(v);
 
-  function redactUrl(url) {
+  // A parameter value that is itself a URL (a login redirect, `next=https://...`), encoded or not, is cleaned the
+  // same way, one level deep.
+  function value(v, depth) {
+    if (depth) return v;
+    let plain = v;
+    try { plain = decodeURIComponent(v); } catch {}
+    if (!isUrl(plain)) return v;
+    const out = redactUrl(plain, 1);
+    if (out === plain) return v;
+    return plain === v ? out : encodeURIComponent(out);
+  }
+
+  // `a=1&token=x;b=2` becomes `a=1&token=REDACTED;b=2` (`&` and `;` both separate parameters)
+  const params = (str, depth) => str.split(/([&;])/).map((p, n) => {
+    if (n % 2) return p;
+    const i = p.indexOf('=');
+    if (i <= 0 || p.length <= i + 1) return p;
+    return `${p.slice(0, i)}=${secretName(p.slice(0, i)) ? 'REDACTED' : value(p.slice(i + 1), depth)}`;
+  }).join('');
+
+  // Matrix parameters in the path (`/app;jsessionid=...`)
+  const matrix = (path) => path.replace(/;([^/;?#=]+)=([^/;?#]*)/g, (m, name) => (secretName(name) ? `;${name}=REDACTED` : m));
+
+  function redactUrl(url, depth = 0) {
     if (typeof url !== 'string' || !/^[a-z][a-z0-9+.-]*:/i.test(url)) return url;
     let rest = url.replace(/^([a-z][a-z0-9+.-]*:\/\/)[^/?#]*@/i, '$1REDACTED@');
     const h = rest.indexOf('#');
     let hash = h >= 0 ? rest.slice(h + 1) : null;
     if (h >= 0) rest = rest.slice(0, h);
     const q = rest.indexOf('?');
-    if (q >= 0) rest = `${rest.slice(0, q + 1)}${params(rest.slice(q + 1))}`;
+    let query = q >= 0 ? rest.slice(q + 1) : null;
+    if (q >= 0) rest = rest.slice(0, q);
+    rest = rest.replace(/^([a-z][a-z0-9+.-]*:\/\/[^/]*)(.*)$/is, (m, auth, path) => auth + matrix(path));
+    if (query != null) rest += `?${params(query, depth)}`;
     if (hash != null) {
       // #access_token=... (OAuth) or a router path #/page?token=...
       const hq = hash.indexOf('?');
-      if (hq >= 0) hash = `${hash.slice(0, hq + 1)}${params(hash.slice(hq + 1))}`;
-      else if (hash.includes('=')) hash = params(hash);
+      if (hq >= 0) hash = `${hash.slice(0, hq + 1)}${params(hash.slice(hq + 1), depth)}`;
+      else if (hash.includes('=')) hash = params(hash, depth);
       rest += `#${hash}`;
     }
     return rest;

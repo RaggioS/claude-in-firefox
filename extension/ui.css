@@ -2,7 +2,9 @@
 :root {
   color-scheme: light dark;
   --accent: hsl(15 63% 52%);
-  --accent-strong: hsl(15 63% 44%);
+  --fill: hsl(15 63% 44%); /* button fill and its text: at least 4.5:1 (WCAG AA) in both themes */
+  --fill-hover: hsl(15 63% 38%);
+  --on-fill: #fff;
   --accent-soft: hsl(15 63% 52% / .12);
   --bg: hsl(30 25% 98%);
   --surface: hsl(30 20% 94%);
@@ -10,14 +12,16 @@
   --muted: hsl(20 8% 42%);
   --line: hsl(20 12% 14% / .12);
   --danger: hsl(0 65% 46%);
-  --ok: hsl(145 45% 36%);
+  --ok: hsl(145 45% 30%);
   --radius: 10px;
   font: 13px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
 }
 @media (prefers-color-scheme: dark) {
   :root {
     --accent: hsl(15 63% 60%);
-    --accent-strong: hsl(15 63% 68%);
+    --fill: hsl(15 63% 60%);
+    --fill-hover: hsl(15 63% 68%);
+    --on-fill: hsl(20 10% 10%);
     --accent-soft: hsl(15 63% 60% / .16);
     --bg: hsl(20 10% 12%);
     --surface: hsl(20 8% 17%);
@@ -35,10 +39,10 @@ h2 { font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacin
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 button {
   font: inherit; font-weight: 600; padding: 7px 14px; border: 1px solid transparent; border-radius: 8px; cursor: pointer;
-  color: #fff; background: var(--accent);
+  color: var(--on-fill); background: var(--fill);
   transition: background-color .15s ease, transform .1s ease, opacity .15s ease;
 }
-button:hover:not(:disabled) { background: var(--accent-strong); }
+button:hover:not(:disabled) { background: var(--fill-hover); }
 button:active:not(:disabled) { transform: scale(.97); }
 button:disabled { opacity: .45; cursor: default; }
 button.quiet { color: var(--text); background: var(--surface); border-color: var(--line); }

@@ -66,7 +66,8 @@ var CifKeys = (() => {
     if (rest.length > 1) throw new Error(`${quote(e)} has more than one key. The modifiers are shift, ctrl, alt and cmd, as in shift+tab. To press keys one after another, separate them with spaces. To enter text, use the type action.`);
     const k = lookup(rest[0]);
     if (!k) throw new Error(`Unknown key ${quote(rest[0])} in ${quote(e)}. ${HINT}`);
-    return { ...k, mods: [...new Set(mods)] };
+    const shifted = mods.includes('Shift') && /^[a-z]$/.test(k.key) ? { ...k, key: k.key.toUpperCase() } : k; // shift+a types "A"
+    return { ...shifted, mods: [...new Set(mods)] };
   }
 
   // A modifier on its own only counts when no key follows it.
@@ -98,5 +99,5 @@ var CifKeys = (() => {
   }
   const zoomError = (token) => `"${token}" was not pressed: page zoom keyboard shortcuts are not supported. To magnify part of the page for closer inspection, use the zoom action with a region instead.`;
 
-  return { parseKeyToken, parseKeys, pageZoom, zoomError, quote };
+  return { parseKeyToken, parseKeys, pageZoom, zoomError };
 })();
