@@ -2,7 +2,7 @@
 
 Claude in Chrome, for Firefox. A Claude Code plugin made of a Firefox extension, a native messaging host and
 an MCP server. Claude Code gets the same browser tools as Claude in Chrome (`mcp__plugin_firefox-browser_firefox__*`:
-same tool names, inputs and result texts) and uses them in your everyday, logged-in Firefox profile. No debugging mode
+same tool names, inputs and result texts, matching Claude in Chrome 1.0.106) and uses them in your everyday, logged-in Firefox profile. No debugging mode
 and no separate profile are needed.
 
 ## Install
@@ -12,9 +12,10 @@ later, and one of:
 
 - macOS: verified.
 - Windows 10 or later: beta. The unit tests and the end-to-end run pass in CI (`.github/workflows/windows.yml`,
-  real Firefox on windows-latest), but nobody has used it on a real machine yet. Known issue: a dialog that a
-  page opens while it loads can block `navigate` until it times out
-  ([#6](https://github.com/RaggioS/claude-in-firefox/issues/6)).
+  real Firefox on windows-latest), but nobody has used it on a real machine yet. A dialog that a page opens
+  while it loads can still hold the page on a slow machine
+  ([#6](https://github.com/RaggioS/claude-in-firefox/issues/6)); `navigate` then reports it after a few seconds
+  and asks you to close the dialog.
 - Linux: best effort, not tested.
 
 ```
@@ -66,7 +67,8 @@ Claude Code ──stdio──▶ MCP server (one per session)
                     Firefox extension ──▶ your tabs
 ```
 
-- Claude works in background tabs of your current Firefox window, in an orange **Claude** tab group. No
+- Claude works in background tabs of your current Firefox window, in an orange tab group titled **Claude ·
+  <project>** after the working folder of the Claude Code session. No
   new window opens and you stay on your own tab. Your own tabs are never touched. Each Claude Code session
   has its own group. Claude opens a window of its own only when no Firefox window is open, or for
   `resize_window`, so that your window keeps its size.
@@ -92,7 +94,8 @@ Claude Code ──stdio──▶ MCP server (one per session)
   window flashes and a notification is shown: click it to open Claude's tab. These pages are never recorded.
 - The audit log keeps the tool, the action and Claude's own summary. It never stores typed text.
 - In network logs, header values outside a short allow-list are redacted, as are secret-looking query
-  values.
+  values. Tab lists and navigation results show URLs without userinfo and with the values of secret-looking
+  query or fragment parameters (token, code, key, password, session, ...) replaced by `REDACTED`.
 - `file_upload` only reads files from the session's working folder, Claude's private temporary folder, the
   screenshots saved with `save_to_disk` or folders you list in `CIF_UPLOAD_DIRS`. It never reads hidden or
   credential files, files that contain private keys, or files with several hard links.
@@ -110,6 +113,7 @@ Claude Code ──stdio──▶ MCP server (one per session)
 - `gif_creator` with `format: "webm"` records a real-time video. Exports go to Downloads.
 - `list_downloads` lists the files your session's tabs downloaded.
 - `read_page` accepts `grep` and `ignore_selectors`. `read_network_requests` accepts `include_headers`.
+- `tabs_create_mcp` accepts an optional `url`.
 
 `docs/chrome-parity.md` lists every result format.
 

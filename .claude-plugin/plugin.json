@@ -1,6 +1,6 @@
 {
   "name": "firefox-browser",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Claude in Chrome for Firefox: lets Claude Code use your everyday, logged-in Firefox with the same browser tools (tabs, navigate, click, type, screenshots, read_page, find, forms, console, network, recordings, uploads).",
   "author": {
     "name": "RaggioS"
