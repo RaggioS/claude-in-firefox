@@ -15,7 +15,7 @@ function render({ hold, sessions, audit, connected }) {
   const [title, detail] = {
     stopped: ['Stopped', 'Claude cannot use Firefox until you press Resume.'],
     paused: ['Paused', 'Claude waits until you press Resume.'],
-    offline: ['Not connected', 'The native host is not running. Run "cif doctor" from the plugin folder.'],
+    offline: ['Waiting for the host', 'Firefox is starting the native host. If this stays, run "cif doctor" from the plugin folder.'],
     working: ['Working', `${plural(sessions.length, 'active session')}`],
     idle: ['Connected', 'No active session.'],
   }[state];

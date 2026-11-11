@@ -227,6 +227,7 @@ try {
 
   await step('Chrome 1.0.106: navigate handles "Leave site?" and force', async () => {
     await mcp.call('navigate', { url: `${B}/unsaved`, tabId });
+    await mcp.call('computer', { action: 'left_click', coordinate: [100, 100], tabId }); // Claude touched the page: its changes may be unsaved
     const blocked = await mcp.call('navigate', { url: `${B}/plain`, tabId });
     assert.ok(blocked.isError);
     assert.match(first(blocked), /^Navigation was blocked by a "Leave site\?" dialog — the page at http:\/\/127\.0\.0\.1:8765\/unsaved has unsaved changes\. The page is still open and unchanged\. Either address the unsaved state first, or retry with force: true to discard it and navigate anyway\./);

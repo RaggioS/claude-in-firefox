@@ -67,6 +67,20 @@ test('privacy: userinfo and secret-looking parameters are redacted, others kept 
   assert.equal(r(''), '');
 });
 
+test('privacy: one name rule for tab lists and the network log', () => {
+  for (const n of ['authorization', 'X-Amz-Credential', 'ticket', 'nonce', 'assertion', 'verifier', 'credential', 'SAMLResponse', 'csrf_token']) {
+    assert.equal(CifPrivacy.secretName(n), true, n);
+    assert.equal(CifPrivacy.secretName(n, true), true, n);
+  }
+  for (const n of ['state', 'hash', 'mac', 'author']) assert.equal(CifPrivacy.secretName(n), false, `${n} stays in tab lists`);
+  for (const n of ['state', 'hash', 'mac', 'x-auth-key', 'key_id']) assert.equal(CifPrivacy.secretName(n, true), true, `${n} is hidden in the network log`);
+  assert.equal(CifPrivacy.secretName('country_code', true), false);
+});
+
+test('keys: aliases of 0.2.0 still work', () => {
+  assert.deepEqual(CifKeys.parseKeys(['del', 'pgup', 'pgdn', 'opt+a']).map((k) => k.key || k.text), ['Delete', 'PageUp', 'PageDown', 'a']);
+});
+
 test('labels: group title and project name', () => {
   assert.equal(CifLabels.groupTitle('zancle-stay'), 'Claude · zancle-stay');
   assert.equal(CifLabels.groupTitle(''), 'Claude');

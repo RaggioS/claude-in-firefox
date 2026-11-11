@@ -6,20 +6,29 @@ var CifPrivacy = (() => {
     'job', 'country', 'region', 'state', 'province', 'city', 'area', 'post', 'postal', 'zip', 'dial', 'airport', 'iata', 'lang', 'language',
     'locale', 'currency', 'status', 'error', 'reason', 'result', 'response', 'return', 'exit', 'http', 'decline', 'failure', 'char', 'color', 'size']);
   // Last word of the name (key, sig, sid, ...) or a substring of the joined name (token, secret, session, ...).
+  // `strict` (network log) also counts any word of the name and the words state, hash and mac, erring on redaction;
+  // tab lists leave such parameters alone (state=open, ...).
   const WORDS = new Set(['code', 'key', 'auth', 'sig', 'otp', 'totp', 'pwd', 'pass', 'sid', 'jwt']);
-  const PARTS = ['token', 'secret', 'passw', 'apikey', 'signature', 'session', 'sessid', 'oauth', 'authcode', 'otpcode'];
+  const STRICT_WORDS = new Set([...WORDS, 'state', 'hash', 'mac']);
+  const PARTS = ['token', 'secret', 'passw', 'passcode', 'passphrase', 'credential', 'apikey', 'authcode', 'authkey', 'authoriz', 'oauth', 'otpcode',
+    'saml', 'signature', 'session', 'sessid', 'cookie', 'csrf', 'xsrf', 'verif', 'xamz', 'xgoog', 'keypairid', 'privatekey', 'accesskey', 'oobcode',
+    'ticket', 'nonce', 'assertion', 'hmac'];
+  const STRICT_PARTS = [...PARTS, 'auth', 'jwt'];
 
-  function secretName(name) {
+  function secretName(name, strict = false) {
     let key = name;
     try { key = decodeURIComponent(name); } catch {}
     const words = key.replace(/([a-z0-9])([A-Z])/g, '$1_$2').toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
-    let last = words.at(-1) ?? '';
-    if (last.endsWith('s') && WORDS.has(last.slice(0, -1))) last = last.slice(0, -1);
+    const singular = (w) => (w.endsWith('s') && WORDS.has(w.slice(0, -1)) ? w.slice(0, -1) : w);
+    const last = singular(words.at(-1) ?? '');
     if (last === 'code' && CODE_NOT_SECRET.has(words.at(-2))) return false;
-    return WORDS.has(last) || PARTS.some((p) => words.join('').includes(p));
+    if (WORDS.has(last)) return true;
+    const joined = words.join('');
+    if ((strict ? STRICT_PARTS : PARTS).some((p) => joined.includes(p))) return true;
+    return strict && words.some((w) => STRICT_WORDS.has(singular(w)));
   }
 
-  // "a=1&token=x" -> "a=1&token=REDACTED"
+  // `a=1&token=x` becomes `a=1&token=REDACTED`
   const params = (str) => str.split('&').map((p) => {
     const i = p.indexOf('=');
     return i > 0 && p.length > i + 1 && secretName(p.slice(0, i)) ? `${p.slice(0, i)}=REDACTED` : p;

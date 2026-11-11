@@ -23,11 +23,12 @@ var CifKeys = (() => {
     ':': 'Semicolon', '"': 'Quote', '<': 'Comma', '>': 'Period', '?': 'Slash', '~': 'Backquote' };
   for (const [ch, code] of Object.entries(PUNCT)) T[ch] = named(ch, code);
   // Modifiers: name -> DOM key; the name set is what Chrome treats as a modifier.
-  const MOD_KEY = { shift: 'Shift', shift_l: 'Shift', ctrl: 'Control', control: 'Control', control_l: 'Control', alt: 'Alt', alt_l: 'Alt', option: 'Alt',
+  const MOD_KEY = { shift: 'Shift', shift_l: 'Shift', ctrl: 'Control', control: 'Control', control_l: 'Control', alt: 'Alt', alt_l: 'Alt', option: 'Alt', opt: 'Alt',
     meta: 'Meta', meta_l: 'Meta', cmd: 'Meta', command: 'Meta', super: 'Meta', super_l: 'Meta', win: 'Meta', windows: 'Meta' };
   const MOD_CODE = { Shift: 'ShiftLeft', Control: 'ControlLeft', Alt: 'AltLeft', Meta: 'MetaLeft' };
   for (const [name, key] of Object.entries(MOD_KEY)) T[name] = named(key, MOD_CODE[key]);
-  const ALIAS = { page_up: 'pageup', prior: 'pageup', page_down: 'pagedown', next: 'pagedown', caps_lock: 'capslock', num_lock: 'numlock',
+  // del, pgup, pgdn and opt are not in Chrome's table; they worked in 0.2.0 and stay.
+  const ALIAS = { del: 'delete', pgup: 'pageup', pgdn: 'pagedown', page_up: 'pageup', prior: 'pageup', page_down: 'pagedown', next: 'pagedown', caps_lock: 'capslock', num_lock: 'numlock',
     scroll_lock: 'scrolllock', minus: '-', plus: '+', equal: '=', comma: ',', period: '.', slash: '/', kp_add: 'numpadadd', kp_subtract: 'numpadsubtract',
     kp_multiply: 'numpadmultiply', kp_divide: 'numpaddivide', kp_decimal: 'numpaddecimal', ...Object.fromEntries(Array.from({ length: 10 }, (_, i) => [`kp_${i}`, `numpad${i}`])) };
   for (const [a, n] of Object.entries(ALIAS)) T[a] = T[n];
