@@ -59,20 +59,28 @@ async function ensureBrowser() {
   }
 }
 
-// Writes the PNGs the extension marked with `save` (save_to_disk) and takes them out of the result: the model
-// gets their paths, not the bytes.
-function saveImages(content) {
-  if (!content.some((c) => c.type === 'image' && c.save)) return [];
-  const dir = path.join(CIF_DIR, 'screenshots');
-  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-  for (const f of fs.readdirSync(dir)) {
-    const file = path.join(dir, f);
+const SCREENSHOT_DIR = path.join(CIF_DIR, 'screenshots');
+
+// Screenshots saved with save_to_disk expire after a day; run at server start and before each save.
+function pruneScreenshots() {
+  let files = [];
+  try { files = fs.readdirSync(SCREENSHOT_DIR); } catch { return; }
+  for (const f of files) {
+    const file = path.join(SCREENSHOT_DIR, f);
     try { if (Date.now() - fs.statSync(file).mtimeMs > SCREENSHOT_TTL_MS) fs.unlinkSync(file); } catch {}
   }
+}
+
+// Writes the PNGs the extension marked with `save` (save_to_disk) and takes them out of the result: the model
+// gets their paths, not the bytes. Random names and 'wx': two sessions never write the same file.
+function saveImages(content) {
+  if (!content.some((c) => c.type === 'image' && c.save)) return [];
+  fs.mkdirSync(SCREENSHOT_DIR, { recursive: true, mode: 0o700 });
+  pruneScreenshots();
   const saved = [];
   for (const c of content.filter((x) => x.type === 'image' && x.save)) {
-    const file = path.join(dir, `screenshot-${Date.now()}-${saved.length}.png`);
-    fs.writeFileSync(file, Buffer.from(c.data, 'base64'), { mode: 0o600 });
+    const file = path.join(SCREENSHOT_DIR, `screenshot-${crypto.randomUUID()}.png`);
+    fs.writeFileSync(file, Buffer.from(c.data, 'base64'), { mode: 0o600, flag: 'wx' });
     saved.push(file);
   }
   content.splice(0, content.length, ...content.filter((x) => !(x.type === 'image' && x.save)));
@@ -175,6 +183,7 @@ export function createServer(client = new BrowserClient()) {
 
 export function runMcp({ stdin = process.stdin, stdout = process.stdout } = {}) {
   try { ensureNativeManifest(); } catch (e) { process.stderr.write(`claude-in-firefox: ${e.message}\n`); }
+  pruneScreenshots();
   const client = new BrowserClient();
   const { handle } = createServer(client);
   const send = (obj) => stdout.write(JSON.stringify(obj) + '\n');
