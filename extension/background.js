@@ -593,27 +593,18 @@ async function asksToStay(tabId, discard) {
   return r?.result === true;
 }
 
-// A page that opens a dialog while it loads holds its own main thread: no script can run in it until the user
-// closes the dialog. The hooks answer such dialogs when they are in place before the page's first script, but
-// Firefox hands a newly registered content script to its content processes asynchronously (slow on Windows,
-// issue #6), so a page can be first. A load that stays unanswered then is reported after a few seconds instead
-// of at the 30 s timeout.
+// A page that opens a dialog while it loads waits for the user. The hooks answer such dialogs when they are in
+// place before the page's first script, but Firefox hands a newly registered content script to its content
+// processes asynchronously (slow on Windows, issue #6), so a page can be first. Firefox marks a tab that shows
+// a dialog with `attention`: only that ends the wait early, never the time a load takes (see extension/load.js).
 const STALLED = 'Navigation did not complete: the page stopped responding while loading, most likely because it opened a dialog (alert, confirm or prompt) that is waiting for the user, and Claude for Firefox could not answer it in time. Ask the user to close the dialog in the tab (it is in the orange Claude tab group), then navigate again.';
-const STALL_AFTER_MS = 4000;
 async function stalledLoad(tabId, watch) {
-  const started = Date.now();
-  let misses = 0;
+  let hits = 0;
   while (!watch.over) {
-    await sleep(1000);
-    if (watch.over || Date.now() - started < STALL_AFTER_MS) continue;
-    if ((await browser.tabs.get(tabId).catch(() => null))?.status !== 'loading') { misses = 0; continue; }
-    // An injection into a page that is blocked by a dialog never returns.
-    const answered = await Promise.race([
-      browser.scripting.executeScript({ target: { tabId, frameIds: [0] }, injectImmediately: true, func: () => true }).then(() => true, () => true),
-      sleep(1500).then(() => false),
-    ]);
-    misses = answered ? 0 : misses + 1;
-    if (misses >= 2) return { ok: false, stalled: true };
+    await sleep(CifLoad.POLL_MS);
+    if (watch.over) break;
+    hits = CifLoad.next(hits, await browser.tabs.get(tabId).catch(() => null));
+    if (CifLoad.stalled(hits)) return { ok: false, stalled: true };
   }
   return new Promise(() => {}); // the load settled first
 }

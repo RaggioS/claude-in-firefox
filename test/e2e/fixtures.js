@@ -65,6 +65,10 @@ setInterval(() => { new Image().src = '/api/probe?d=' + encodeURIComponent(JSON.
 <div id="drop" style="width:300px;height:120px;border:2px dashed #333" ondragover="event.preventDefault()" ondrop="event.preventDefault(); document.getElementById('out').textContent = 'dropped:' + [...event.dataTransfer.files].map((f) => f.name + ':' + f.type).join(',')">Drop here</div>
 <p id="out"></p></main>`)],
   '/alert-load': [{}, page('Alert fixture', "<h1>Alert</h1><script>alert('Welcome')</script>")],
+  // The hooks go into the top document only: a dialog in a frame is one nobody answers.
+  '/alert-frame': [{}, page('Frame alert fixture', '<h1>Frame</h1><iframe src="/alert-load"></iframe>')],
+  // A page that takes long to arrive: slow, but never held by a dialog.
+  '/slow-page': [{}, page('Slow fixture', '<h1>Slow</h1>'), 200, 7000],
   '/login': [{}, page('Login fixture', '<main><h1>Sign in</h1><form><label>Email <input type="email"></label><label>Password <input type="password"></label></form></main>')],
   '/file.txt': [{ 'Content-Type': 'text/plain', 'Content-Disposition': 'attachment; filename="report.txt"' }, 'fixture file'],
 };
@@ -92,8 +96,10 @@ export function startFixtures(port = 8765) {
     }
     if (!r && req.url !== '/api/slow') { res.writeHead(404); return res.end(); }
     if (req.url === '/api/slow') { setTimeout(() => { res.writeHead(200, { 'Content-Type': 'application/json' }); res.end('{}'); }, 400); return; }
-    res.writeHead(r[2] ?? 200, { 'Content-Type': 'text/html; charset=utf-8', ...r[0] });
-    res.end(r[1]);
+    setTimeout(() => {
+      res.writeHead(r[2] ?? 200, { 'Content-Type': 'text/html; charset=utf-8', ...r[0] });
+      res.end(r[1]);
+    }, r[3] ?? 0);
   });
   return new Promise((resolve) => server.listen(port, '127.0.0.1', () => resolve(server)));
 }

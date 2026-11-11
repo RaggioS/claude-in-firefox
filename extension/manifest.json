@@ -23,6 +23,7 @@
       "keys.js",
       "privacy.js",
       "labels.js",
+      "load.js",
       "vendor/gifenc.js",
       "background.js",
       "recorder.js"

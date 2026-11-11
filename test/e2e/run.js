@@ -391,6 +391,15 @@ try {
     await mcp.call('navigate', { url: `${B}/actions`, tabId });
   });
 
+  await step('a load held by a dialog nobody answers is reported, a slow load never is', async () => {
+    const slow = textOf(await mcp.call('navigate', { url: `${B}/slow-page`, tabId }));
+    assert.match(slow, /^Navigated to http:\/\/127\.0\.0\.1:8765\/slow-page/);
+    // The dialog of the frame stays up until the tab leaves the page: the next navigation closes it.
+    const held = textOf(await mcp.call('navigate', { url: `${B}/alert-frame`, tabId }));
+    assert.match(held, /^Navigation did not complete: the page stopped responding while loading, most likely because it opened a dialog/);
+    await mcp.call('navigate', { url: `${B}/actions`, tabId });
+  });
+
   await step('actions wait for the page and report what changed', async () => {
     const tree = textOf(await mcp.call('read_page', { tabId, filter: 'interactive' }));
     const more = /button "Load more" \[(ref_\d+)\]/.exec(tree)[1];
