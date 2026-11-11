@@ -8,7 +8,7 @@ import { BrowserClient, liveProfiles } from './client.js';
 import { readUploads, projectName } from './files.js';
 import { replCode } from './rewrite.js';
 import { lineDecoder } from './framing.js';
-import { CIF_DIR } from './paths.js';
+import { CIF_DIR, browserName } from './paths.js';
 import { ensureNativeManifest, firefoxRunning, launchFirefox, packagedXpi, newer } from './install.js';
 
 const VERSION = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url))).version;
@@ -103,7 +103,7 @@ export function createServer(client = new BrowserClient()) {
   async function browsers(name, input) {
     if (name === 'list_connected_browsers') {
       const live = await liveProfiles();
-      const list = live.map((p) => ({ deviceId: p.profileId, name: p.label, platform: PLATFORM, isLocal: true, onThisComputer: true,
+      const list = live.map((p) => ({ deviceId: p.profileId, name: browserName(p), osPlatform: PLATFORM, isLocal: true, onThisComputer: true,
         ...(client.profileId ? { inUse: p.profileId === client.profileId } : {}) }));
       return text(JSON.stringify({ browsers: list }));
     }
@@ -111,7 +111,7 @@ export function createServer(client = new BrowserClient()) {
       const p = (await liveProfiles()).find((x) => x.profileId === input.deviceId);
       if (!p) return fail(`No connected browser has deviceId "${input.deviceId}". Call list_connected_browsers for the current list.`);
       client.select(p.profileId);
-      return text(`Selected browser "${p.label}" (${p.profileId}). Browser tools now use this browser.`);
+      return text(`Selected browser "${browserName(p)}" (${p.profileId}). Browser tools now use this browser.`);
     }
     const p = await client.pair();
     client.select(p.profileId);

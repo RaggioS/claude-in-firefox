@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { randomBytes } from 'node:crypto';
+import { execFileSync } from 'node:child_process';
 
 // The 0700 directory is the auth boundary on macOS and Linux: only processes running as the owner can reach
 // the sockets. Windows has no such mode bits: there the host listens on a named pipe and the client proves
@@ -38,6 +39,25 @@ export function ensureDir() {
 export const socketPath = (profileId) => path.join(CIF_DIR, `${profileId}.sock`);
 export const metaPath = (profileId) => path.join(CIF_DIR, `${profileId}.json`);
 export const pipeName = () => `\\\\.\\pipe\\cif-${randomBytes(16).toString('hex')}`;
+
+// What tells browsers apart in list_connected_browsers: the computer (Chrome labels by computer name since
+// Claude Code 2.1.285) and the Firefox profile. Firefox gives its child processes the profile's crash events
+// folder (<profile>/crashes/events); a profile folder is `<8 random chars>.<name>`. Not set when the crash
+// reporter is off: the profile is then left out.
+export function computerName() {
+  if (process.platform === 'darwin') {
+    try { return execFileSync('scutil', ['--get', 'ComputerName'], { encoding: 'utf8', timeout: 2000 }).trim(); } catch {}
+  }
+  return os.hostname().replace(/\.local$/i, '');
+}
+
+export function profileName(env = process.env, p = path) {
+  const events = env.MOZ_CRASHREPORTER_EVENTS_DIRECTORY;
+  return events ? p.basename(p.dirname(p.dirname(events))).replace(/^[a-z0-9]{8}\./, '') : '';
+}
+
+// The name shown for a connected browser: the name set in the options (if any), computer and profile.
+export const browserName = (p) => [p.label && p.label !== 'Firefox' ? p.label : '', p.computer, p.profile].filter(Boolean).join(' · ') || p.label || 'Firefox';
 
 // Live profiles = sockets with their metadata ({ profileId, label, pid, startedAt }). On Windows a profile is
 // its metadata file, which also names the pipe and holds the secret (a profile without both is unusable).

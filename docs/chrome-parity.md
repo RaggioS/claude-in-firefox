@@ -109,7 +109,7 @@ gif_creator result texts (Chrome's exact wording not found in transcripts, ours)
 
 Other tools whose Chrome result text was not found in transcripts (ours):
 - upload_image: `Uploaded image image.png (N KB) to file input ref_N`, `Dropped image name.png (N KB) at (x, y)` / `on element ref_N`
-- list_connected_browsers: `{"browsers":[{"deviceId","name","platform","isLocal","onThisComputer","inUse"}]}`
+- list_connected_browsers: `{"browsers":[{"deviceId","name","osPlatform","isLocal","onThisComputer","inUse"}]}` (keys as Claude in Chrome prints them; `inUse` is ours). `name` follows Claude Code 2.1.285, which labels browsers by computer: `<computer name> · <Firefox profile>` (the profile folder without its random prefix, read from the crash-events folder Firefox gives its child processes; left out when Firefox does not set it), with the name from the extension options in front when the user changed it from `Firefox`.
 - select_browser / switch_browser: `Selected browser "name" (id). Browser tools now use this browser.` / `Connected to browser "name" (id). ...`
 - navigate: dialogs opened while the page loads are reported like action dialogs.
 - read_network_requests: values of secret-looking query parameters (code, token, signature, X-Amz-*, ...) show as `REDACTED`.

@@ -14,7 +14,7 @@ const win = process.platform === 'win32';
 const cifDir = fs.mkdtempSync(win ? path.join(os.tmpdir(), 'cif-e2e-') : '/tmp/cif-e2e-');
 process.env.CIF_DIR = cifDir;
 const { ensureNativeManifest, manifestDir, findFirefox, saveRegistration, restoreRegistration } = await import('../../host/install.js');
-const { listProfiles } = await import('../../host/paths.js');
+const { listProfiles, computerName } = await import('../../host/paths.js');
 const manifestFile = path.join(manifestDir(), 'claude_in_firefox.json');
 let userManifest = null;
 try { userManifest = fs.readFileSync(manifestFile, 'utf8'); } catch {}
@@ -494,6 +494,9 @@ try {
     const { browsers } = JSON.parse(first(await mcp.call('list_connected_browsers', {})));
     assert.equal(browsers.length, 1);
     assert.equal(browsers[0].inUse, true);
+    // Labeled like Claude in Chrome since Claude Code 2.1.285 (by computer), plus the Firefox profile.
+    assert.ok(browsers[0].name.includes(computerName()), browsers[0].name);
+    assert.ok('osPlatform' in browsers[0] && !('platform' in browsers[0]));
     assert.match(first(await mcp.call('select_browser', { deviceId: browsers[0].deviceId })), /^Selected browser "/);
     assert.ok((await mcp.call('select_browser', { deviceId: 'nope' })).isError);
     assert.match(first(await mcp.call('get_page_text', { tabId })), /^Title: Upload fixture/);
