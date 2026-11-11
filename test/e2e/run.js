@@ -171,6 +171,84 @@ try {
     assert.ok(r.content.some((c) => c.type === 'image'));
   });
 
+  await step('Chrome 1.0.106: key parsing and errors', async () => {
+    const key = async (text) => mcp.call('computer', { action: 'key', text, tabId });
+    const err = async (text, re) => { const r = await key(text); assert.ok(r.isError, text); assert.match(first(r), re, text); };
+    await mcp.call('navigate', { url: `${B}/chrome106`, tabId });
+    await err('nope', /^Error pressing key: no keys were pressed: Unknown key "nope"\. Use a key name/);
+    await err('ctrl+', /^Error pressing key: no keys were pressed: "ctrl\+" is incomplete\./);
+    await err('a+b', /"a\+b" has more than one key\./);
+    await err('shift a', /"shift" on its own doesn't hold for the next key\./);
+    await err('cmd+=', /^"cmd\+=" was not pressed: page zoom keyboard shortcuts are not supported\./);
+    assert.match(first(await key('shift++')), /^Pressed 1 key: shift\+\+/);
+    assert.match(first(await key('Tab Tab')), /^Pressed 2 keys: Tab Tab/);
+    const bad = await mcp.call('computer', { action: 'key', text: 'Tab', repeat: 101, tabId });
+    assert.match(first(bad), /Repeat parameter cannot exceed 100/);
+  });
+
+  await step('Chrome 1.0.106: get_page_text max_chars, javascript_tool keeps 60000 characters', async () => {
+    const t = first(await mcp.call('get_page_text', { tabId, max_chars: 2000 }));
+    assert.match(t, /\[output truncated at 2000 of \d+ characters\. Pass a larger max_chars \(default 50000\) to see more, or use read_page with a ref_id to focus on a smaller section\.\]$/);
+    const big = first(await mcp.call('javascript_tool', { action: 'javascript_exec', text: "'x'.repeat(65000)", tabId }));
+    assert.ok(big.length >= 60000, `got ${big.length}`);
+    assert.match(big, /\[OUTPUT TRUNCATED: Exceeded 60000 character limit\]$/);
+    const ok = first(await mcp.call('javascript_tool', { action: 'javascript_exec', text: "'y'.repeat(59000)", tabId }));
+    assert.equal(ok.length, 59000);
+  });
+
+  await step('Chrome 1.0.106: a ref that is no longer shown gets no mouse event', async () => {
+    const tree = textOf(await mcp.call('read_page', { tabId, filter: 'interactive' }));
+    const ref = /button "Vanishing button" \[(ref_\d+)\]/.exec(tree)[1];
+    await mcp.call('javascript_tool', { action: 'javascript_exec', text: "document.getElementById('vanish').style.display = 'none'", tabId });
+    const r = await mcp.call('computer', { action: 'left_click', ref, tabId });
+    assert.ok(r.isError);
+    assert.match(first(r), new RegExp(`^The element with reference "${ref}" is not shown on the page right now\\. No mouse event was sent\\.`));
+    await mcp.call('navigate', { url: `${B}/chrome106`, tabId });
+  });
+
+  await step('Chrome 1.0.106: form_input checks the state a click leaves', async () => {
+    const tree = textOf(await mcp.call('read_page', { tabId, filter: 'interactive' }));
+    const stubborn = /checkbox "Stubborn box" \[(ref_\d+)\]/.exec(tree)[1];
+    const r = await mcp.call('form_input', { ref: stubborn, value: true, tabId });
+    assert.ok(r.isError);
+    assert.match(first(r), /^After the click, the checkbox is unchecked, not checked\. The page may have refused the change or may still be updating\. Take a screenshot before trying again\./);
+    const plain = /checkbox "Plain box" \[(ref_\d+)\]/.exec(tree)[1];
+    assert.match(first(await mcp.call('form_input', { ref: plain, value: true, tabId })), /^Checkbox checked \(previous: unchecked\)/);
+    assert.match(first(await mcp.call('form_input', { ref: plain, value: true, tabId })), /^Checkbox checked \(previous: checked\)/, 'a box that is already set is not clicked again');
+    const pw = /textbox "Secret field" \[(ref_\d+)\]/.exec(tree)[1];
+    assert.match(first(await mcp.call('form_input', { ref: pw, value: 'hunter2', tabId })), /^Set password value to "\[redacted\]" \(previous: "\[redacted\]"\)/);
+  });
+
+  await step('Chrome 1.0.106: a page replaced during javascript_tool is reported', async () => {
+    const r = await mcp.call('javascript_tool', { action: 'javascript_exec', text: "location.href = '/plain'; await new Promise(() => {})", tabId });
+    assert.ok(r.isError);
+    assert.match(first(r), /^Security check failed: the page changed while Claude was using it, so the script may already have run and the result was dropped\. Re-read the tab state before retrying\./);
+  });
+
+  await step('Chrome 1.0.106: navigate handles "Leave site?" and force', async () => {
+    await mcp.call('navigate', { url: `${B}/unsaved`, tabId });
+    const blocked = await mcp.call('navigate', { url: `${B}/plain`, tabId });
+    assert.ok(blocked.isError);
+    assert.match(first(blocked), /^Navigation was blocked by a "Leave site\?" dialog — the page at http:\/\/127\.0\.0\.1:8765\/unsaved has unsaved changes\. The page is still open and unchanged\. Either address the unsaved state first, or retry with force: true to discard it and navigate anyway\./);
+    assert.match(first(await mcp.call('get_page_text', { tabId })), /^Title: Unsaved fixture/, 'the page is still there');
+    const forced = first(await mcp.call('navigate', { url: `${B}/plain`, tabId, force: true }));
+    assert.match(forced, /^Navigated to http:\/\/127\.0\.0\.1:8765\/plain \(discarded a "Leave site\?" dialog — the page had unsaved changes that are now lost\)/);
+  });
+
+  await step('Tab Context hides credentials in URLs; tabs_create_mcp accepts a url', async () => {
+    const t = textOf(await mcp.call('navigate', { url: `${B}/plain?token=abc123&page=2&code=zz#access_token=secret`, tabId }));
+    assert.match(t, /Navigated to http:\/\/127\.0\.0\.1:8765\/plain\?token=REDACTED&page=2&code=REDACTED#access_token=REDACTED/);
+    assert.match(t, /\("http:\/\/127\.0\.0\.1:8765\/plain\?token=REDACTED&page=2&code=REDACTED#access_token=REDACTED"\)/);
+    assert.doesNotMatch(t, /abc123|secret/);
+    const created = textOf(await mcp.call('tabs_create_mcp', { url: `${B}/plain` }));
+    const id = Number(/^Created new tab\. Tab ID: (\d+)\nNavigated to http:\/\/127\.0\.0\.1:8765\/plain/.exec(created)?.[1]);
+    assert.ok(id > 0, created);
+    await mcp.call('tabs_close_mcp', { tabId: id });
+    const denied = await mcp.call('tabs_create_mcp', { url: 'https://www.paypal.com' });
+    assert.ok(denied.isError);
+    assert.match(textOf(denied), /deny-list/);
+  });
+
   await step('strict script CSP: javascript_tool reports the block', async () => {
     await mcp.call('navigate', { url: `${B}/csp`, tabId });
     const t = textOf(await mcp.call('javascript_tool', { action: 'javascript_exec', text: "document.getElementById('t').textContent", tabId }));
@@ -217,9 +295,9 @@ try {
     assert.match(textOf(await mcp.call('computer', { action: 'type', text: 'Ada', tabId })), /^Typed "Ada"/);
     assert.match(textOf(await mcp.call('computer', { action: 'key', text: 'Enter', tabId })), /^Pressed 1 key: Enter/);
     const select = /combobox "Country" \[(ref_\d+)\]/.exec(tree)[1];
-    assert.match(textOf(await mcp.call('form_input', { ref: select, value: 'France', tabId })), /^Selected option "France" \(previous: "Italy"\)/);
+    assert.match(textOf(await mcp.call('form_input', { ref: select, value: 'France', tabId })), /^Selected option "France" in dropdown \(previous: "it"\)/);
     const terms = /checkbox "Accept terms" \[(ref_\d+)\]/.exec(tree)[1];
-    assert.match(textOf(await mcp.call('form_input', { ref: terms, value: true, tabId })), /^Set checkbox to true \(previous: false\)/);
+    assert.match(textOf(await mcp.call('form_input', { ref: terms, value: true, tabId })), /^Checkbox checked \(previous: unchecked\)/);
     assert.equal(first(await mcp.call('javascript_tool', { action: 'javascript_exec', text: "document.getElementById('out').textContent", tabId })), 'submitted:Ada');
     const inner = /button "Inner button" \[(ref_\d+_\d+)\]/.exec(tree)[1];
     assert.match(textOf(await mcp.call('computer', { action: 'left_click', ref: inner, tabId })), /^Clicked on element/);
@@ -424,7 +502,8 @@ try {
     await mcp.call('navigate', { url: `${B}/opener`, tabId });
     assert.equal(first(await mcp.call('javascript_tool', { action: 'javascript_exec', text: 'document.visibilityState', tabId })), 'hidden', 'the opener works in the background (do not click the Claude tabs during the run)');
     const ref = /(ref_\d+)/.exec(textOf(await mcp.call('find', { query: 'Open in a new tab link', tabId })))[1];
-    await mcp.call('computer', { action: 'left_click', ref, tabId });
+    const click = textOf(await mcp.call('computer', { action: 'left_click', ref, tabId }));
+    assert.match(click, new RegExp(`^Clicked on element ${ref} \\[note: the link opened in a new tab \\(tab ID \\d+\\); pass that tab ID to interact with it\\]`));
     await sleep(800);
     const ids = [...textOf(await mcp.call('tabs_context_mcp')).matchAll(/"tabId":(\d+)/g)].map((m) => Number(m[1])).filter((id) => id !== tabId);
     assert.equal(ids.length, 1, 'the new tab joins the session');

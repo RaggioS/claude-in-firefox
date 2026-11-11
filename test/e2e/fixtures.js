@@ -17,6 +17,14 @@ setInterval(() => { new Image().src = '/api/probe?d=' + encodeURIComponent(JSON.
 </script>`)],
   '/plain': [{}, page('Plain fixture', `<script>window.pageVar = 42; console.log('early-plain');</script>
 <main><h1>Fixture heading</h1><article>${ARTICLE}</article></main><div style="height:2500px"></div>`)],
+  // Chrome 1.0.106 behaviour: a ref whose element disappears, a checkbox the page refuses, a page with unsaved changes.
+  '/chrome106': [{}, page('Chrome 106 fixture', `<main><h1>Chrome 106</h1>
+<button id="vanish">Vanishing button</button>
+<label><input type="checkbox" id="stubborn" onclick="event.preventDefault()"> Stubborn box</label>
+<label><input type="checkbox" id="plain"> Plain box</label>
+<input id="pw" type="password" aria-label="Secret field">
+<p>${'Long line of text. '.repeat(400)}</p></main>`)],
+  '/unsaved': [{}, page('Unsaved fixture', `<h1>Unsaved</h1><script>addEventListener('beforeunload', (e) => { e.preventDefault(); e.returnValue = ''; });</script>`)],
   '/csp': [{ 'Content-Security-Policy': "script-src 'self'; style-src 'self'" }, page('CSP fixture', '<h1 id="t">Strict CSP</h1>')],
   '/style-csp': [{ 'Content-Security-Policy': "style-src 'self'" }, page('Style CSP fixture', '<h1>Strict style CSP</h1>')],
   '/redirect': [{ Location: 'http://127.0.0.1:8765/plain' }, '', 302],
