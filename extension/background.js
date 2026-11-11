@@ -53,6 +53,7 @@ const topHost = new Map(); // tabId -> host of the top document (network log res
 const consoleTabs = new Set(); // tabs where read_console_messages switched console capture on
 const navigating = new Set(); // tabs that navigate is loading (dialogs answered meanwhile)
 const commitSeq = new Map(); // tabId -> commits so far (a recording frame spanning a commit is dropped)
+const navSeq = new Map(); // tabId -> count of navigate calls: tells whether a newer one has started
 const navStart = new Map(); // tabId -> time of the last top-level request (network log of the new site starts there)
 const actAt = new Map(); // tabId -> time of the last action or navigation by Claude (download attribution)
 const attentionUrl = new Map(); // tabId -> URL of a page that needs the user (never recorded)
@@ -317,7 +318,7 @@ browser.tabs.onRemoved.addListener((tabId) => {
   network.delete(tabId);
   topHost.delete(tabId);
   consoleTabs.delete(tabId);
-  for (const m of [commitSeq, navStart, actAt, attentionUrl, earlyGen]) m.delete(tabId);
+  for (const m of [commitSeq, navStart, actAt, attentionUrl, earlyGen, navSeq]) m.delete(tabId);
   acted.delete(tabId);
   dropEarlyHooks(tabId);
 });
@@ -577,7 +578,7 @@ async function asksToStay(tabId, discard) {
         if (!acted && !navigator.userActivation?.hasBeenActive) return false; // Firefox would not ask either
         let asked = false;
         const ev = new Event('beforeunload', { cancelable: true });
-        Object.defineProperty(ev, 'returnValue', { configurable: true, get: () => !asked, set(v) { if (v !== true && v != null) asked = true; } });
+        Object.defineProperty(ev, 'returnValue', { configurable: true, get: () => !asked, set(v) { if (typeof v === 'string' ? v !== '' : v === false) asked = true; } });
         const own = window.onbeforeunload;
         if (typeof own === 'function') window.onbeforeunload = function (e) { const out = own.call(this, e); if (out != null) asked = true; return out; };
         try { window.dispatchEvent(ev); } finally { if (typeof own === 'function') window.onbeforeunload = own; }
@@ -599,13 +600,13 @@ async function asksToStay(tabId, discard) {
 // place before the page's first script, but Firefox hands a newly registered content script to its content
 // processes asynchronously (slow on Windows, issue #6), so a page can be first. Firefox marks a tab that shows
 // a dialog with `attention`: only that ends the wait early, never the time a load takes (see extension/load.js).
-const STALLED = 'Navigation did not complete: the page stopped responding while loading, most likely because it opened a dialog (alert, confirm or prompt) that is waiting for the user, and Claude for Firefox could not answer it in time. Ask the user to close the dialog in the tab (it is in the orange Claude tab group), then navigate again.';
-async function stalledLoad(tabId, watch) {
+const STALLED = 'Navigation did not complete: the page stopped responding while loading, most likely because it opened a dialog (alert, confirm, prompt or a login request) that is waiting for the user, and Claude for Firefox could not answer it in time. Ask the user to close the dialog in the tab (it is in the orange Claude tab group), then navigate again.';
+async function stalledLoad(tabId, watch, armed) {
   let hits = 0;
   while (!watch.over) {
     await sleep(CifLoad.POLL_MS);
     if (watch.over) break;
-    hits = CifLoad.next(hits, await browser.tabs.get(tabId).catch(() => null));
+    hits = CifLoad.next(hits, await browser.tabs.get(tabId).catch(() => null), armed);
     if (CifLoad.stalled(hits)) return { ok: false, stalled: true };
   }
   return new Promise(() => {}); // the load settled first
@@ -620,10 +621,10 @@ function flashTab(tab) {
   }).catch(() => {});
 }
 
-// Closes navigate's dialog window and returns the dialogs it answered.
-async function closeHooks(tabId) {
+// Closes navigate's dialog window and returns the dialogs it answered. With a document id only that document.
+async function closeHooks(tabId, documentId) {
   const [r] = await browser.scripting.executeScript({
-    target: { tabId, frameIds: [0] },
+    target: documentId ? { tabId, documentIds: [documentId] } : { tabId, frameIds: [0] },
     func: () => { const h = globalThis.__cifHooks; h?.close(); return h ? h.takeDialogs() : []; },
   }).catch(() => []);
   return r?.result ?? [];
@@ -811,7 +812,6 @@ async function docIdOf(tabId, frameId) {
 }
 
 async function agent(ctx, tabId, op, args = [], { frameId = 0, files = [], inject = true, guard = null } = {}) {
-  const target = { tabId, frameIds: [frameId] };
   ensureLive(ctx);
   if (frameId) {
     const why = (await blockedFrames(tabId)).out.get(frameId);
@@ -819,6 +819,9 @@ async function agent(ctx, tabId, op, args = [], { frameId = 0, files = [], injec
   }
   let before = guard ? await docIdOf(tabId, frameId) : null;
   if (guard && !before) { await sleep(150); before = await docIdOf(tabId, frameId); } // a frame still loading has no id yet
+  // A guarded call names its document: if the page is replaced before the script goes in, Firefox refuses it
+  // instead of running it on the new page.
+  const target = CifLoad.target(tabId, frameId, before);
   let r;
   let stop = () => {};
   try {
@@ -1217,9 +1220,14 @@ function reportText(r, before, after) {
 // Tabs that a page opened during an action (a link with target=_blank) belong to the session: they join its
 // group and the click's text names them, like Chrome's note.
 async function openedTabs(s, fromTab, since) {
-  const ids = [...s.opened].filter(([id, t]) => t >= since && id !== fromTab && s.tabs.has(id)).map(([id]) => id);
-  for (const id of ids) {
-    if (s.groupId != null && (await browser.tabs.get(id).catch(() => null))?.groupId !== s.groupId) await browser.tabs.group({ groupId: s.groupId, tabIds: [id] }).catch(() => {});
+  // Only tabs this tab opened: another tab of the session may open one at the same moment.
+  const ids = [];
+  for (const [id, t] of s.opened) {
+    if (t < since || id === fromTab || !s.tabs.has(id)) continue;
+    const tab = await browser.tabs.get(id).catch(() => null);
+    if (tab?.openerTabId !== fromTab) continue;
+    ids.push(id);
+    if (s.groupId != null && tab.groupId !== s.groupId) await browser.tabs.group({ groupId: s.groupId, tabIds: [id] }).catch(() => {});
   }
   return ids.length ? ` [note: the link opened in a new tab (tab ID ${ids.join(', ')}); pass that tab ID to interact with it]` : '';
 }
@@ -1283,6 +1291,8 @@ function cleanHeaders(hs) {
 function redactUrl(url) {
   try {
     const u = new URL(url);
+    u.username = '';
+    u.password = '';
     for (const k of [...u.searchParams.keys()]) if (CifPrivacy.secretName(k, true)) u.searchParams.set(k, 'REDACTED');
     if (/token|code|key|secret/i.test(u.hash)) u.hash = '#REDACTED';
     return u.href;
@@ -1412,25 +1422,35 @@ const TOOLS = {
     let discarded = '';
     if (/^https?:/i.test(current.url) && !CifPolicy.check(current.url, denyList) && await asksToStay(tabId, force === true)) {
       if (force !== true) {
-        throw new Error(`Navigation was blocked by a "Leave site?" dialog — the page at ${CifPrivacy.redactUrl(current.url)} has unsaved changes. The page is still open and unchanged. Either address the unsaved state first, or retry with force: true to discard it and navigate anyway.`);
+        throw new Error(`Navigation was blocked by a "Leave site?" dialog — the page at ${CifPrivacy.redactUrl(current.url)} has unsaved changes. The page is still open and its own leave handlers have run. Either address the unsaved state first, or retry with force: true to discard it and navigate anyway.`);
       }
       discarded = ' (discarded a "Leave site?" dialog — the page had unsaved changes that are now lost)';
     }
     const loaded = waitForLoad(tabId, { skipBlank: target != null && target !== 'about:blank' });
     navigating.add(tabId);
     actAt.set(tabId, Date.now());
+    const seq = (navSeq.get(tabId) ?? 0) + 1;
+    navSeq.set(tabId, seq);
+    // Firefox clears `attention` only when the tab is selected: one already set cannot tell a new dialog.
+    const armed = (await browser.tabs.get(tabId).catch(() => null))?.attention !== true;
     let load, dialogs = [];
     const watch = { over: false };
     try {
       if (url === 'back') await browser.tabs.goBack(tabId);
       else if (url === 'forward') await browser.tabs.goForward(tabId);
       else await browser.tabs.update(tabId, { url: target });
-      load = await Promise.race([loaded, stalledLoad(tabId, watch)]);
+      load = await Promise.race([loaded, stalledLoad(tabId, watch, armed)]);
     } finally {
       watch.over = true;
       navigating.delete(tabId);
       // A page held by a dialog never answers: do not wait for it.
-      if (load?.stalled) closeHooks(tabId).catch(() => {}); else dialogs = await closeHooks(tabId);
+      // The hooks of the page that holds the dialog, and only while no newer navigation of this tab has started.
+      if (load?.stalled) {
+        const doc = await docIdOf(tabId, 0);
+        if (doc && navSeq.get(tabId) === seq) closeHooks(tabId, doc).catch(() => {});
+      } else if (load?.ok) dialogs = await closeHooks(tabId);
+      // A load that timed out may be held by a dialog Firefox does not flag (an active tab, a tab alone in its window): answer within a moment, so the load error still arrives before the tool's own limit.
+      else dialogs = await Promise.race([closeHooks(tabId), sleep(3000).then(() => [])]).catch(() => []);
     }
     const tab = await browser.tabs.get(tabId);
     ctx.url = tab.url;
@@ -1615,8 +1635,10 @@ const TOOLS = {
     const tab = await requireTab(ctx, tabId);
     requireWeb(tab.url);
     const { title, url, source, fellBack, text: body } = await agent(ctx, tabId, 'pageText');
-    if (!body) throw new Error('No text content found. Page may contain only images, videos, or canvas-based content.');
-    const limit = max_chars ?? 50000;
+    // Chrome: under 10 characters, after the fall back to <body>, is no text.
+    if (body.length < 10) throw new Error('No text content found. Page may contain only images, videos, or canvas-based content.');
+    // Chrome passes max_chars on as is (0 or a negative number then cuts everything); here anything but a positive number means the default.
+    const limit = Number.isFinite(max_chars) && max_chars >= 1 ? Math.floor(max_chars) : 50000;
     let text = body;
     if (body.length > limit) {
       const cut = body.lastIndexOf('\n', limit);
@@ -1766,7 +1788,11 @@ const TOOLS = {
           content.push(imageBytes <= IMAGE_BUDGET ? imageBlock(data)
             : textBlock('[Image left out: this batch already returns too many images. Take this screenshot in a separate call.]'));
         }
-        for (const data of r.saved ?? []) content.push(savedBlock(data));
+        for (const data of r.saved ?? []) {
+          imageBytes += data.length;
+          content.push(imageBytes <= IMAGE_BUDGET ? savedBlock(data)
+            : textBlock('[Saved copy left out: this batch already returns too many images. Take this screenshot with save_to_disk in a separate call.]'));
+        }
         for (const t of r.extra ?? []) pushText(content, t);
       } catch (e) {
         pushText(content, `[${label}] Error: ${e.message}`);

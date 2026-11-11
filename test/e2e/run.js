@@ -214,6 +214,12 @@ try {
   await step('Chrome 1.0.106: get_page_text max_chars, javascript_tool keeps 60000 characters', async () => {
     const t = first(await mcp.call('get_page_text', { tabId, max_chars: 2000 }));
     assert.match(t, /\[output truncated at 2000 of \d+ characters\. Pass a larger max_chars \(default 50000\) to see more, or use read_page with a ref_id to focus on a smaller section\.\]$/);
+    assert.ok(!/output truncated/.test(first(await mcp.call('get_page_text', { tabId, max_chars: -5 }))), 'a max_chars that is not positive means the default');
+    await mcp.call('navigate', { url: `${B}/tiny`, tabId });
+    const tiny = await mcp.call('get_page_text', { tabId });
+    assert.ok(tiny.isError);
+    assert.match(first(tiny), /^No text content found\. Page may contain only images, videos, or canvas-based content\./);
+    await mcp.call('navigate', { url: `${B}/chrome106`, tabId });
     const big = first(await mcp.call('javascript_tool', { action: 'javascript_exec', text: "'x'.repeat(65000)", tabId }));
     assert.ok(big.length >= 60000, `got ${big.length}`);
     assert.match(big, /\[OUTPUT TRUNCATED: Exceeded 60000 character limit\]$/);
@@ -255,7 +261,7 @@ try {
     await mcp.call('computer', { action: 'left_click', coordinate: [100, 100], tabId }); // Claude touched the page: its changes may be unsaved
     const blocked = await mcp.call('navigate', { url: `${B}/plain`, tabId });
     assert.ok(blocked.isError);
-    assert.match(first(blocked), /^Navigation was blocked by a "Leave site\?" dialog — the page at http:\/\/127\.0\.0\.1:8765\/unsaved has unsaved changes\. The page is still open and unchanged\. Either address the unsaved state first, or retry with force: true to discard it and navigate anyway\./);
+    assert.match(first(blocked), /^Navigation was blocked by a "Leave site\?" dialog — the page at http:\/\/127\.0\.0\.1:8765\/unsaved has unsaved changes\. The page is still open and its own leave handlers have run\. Either address the unsaved state first, or retry with force: true to discard it and navigate anyway\./);
     assert.match(first(await mcp.call('get_page_text', { tabId })), /^Title: Unsaved fixture/, 'the page is still there');
     const forced = first(await mcp.call('navigate', { url: `${B}/plain`, tabId, force: true }));
     assert.match(forced, /^Navigated to http:\/\/127\.0\.0\.1:8765\/plain \(discarded a "Leave site\?" dialog — the page had unsaved changes that are now lost\)/);
@@ -416,12 +422,13 @@ try {
     await mcp.call('navigate', { url: `${B}/actions`, tabId });
   });
 
-  await step('a load held by a dialog nobody answers is reported, a slow load never is', async () => {
-    const slow = textOf(await mcp.call('navigate', { url: `${B}/slow-page`, tabId }));
-    assert.match(slow, /^Navigated to http:\/\/127\.0\.0\.1:8765\/slow-page/);
+  await step('a load held by a dialog nobody answers is reported; the mark it leaves never turns a slow load into a stall', async () => {
     // The dialog of the frame stays up until the tab leaves the page: the next navigation closes it.
     const held = textOf(await mcp.call('navigate', { url: `${B}/alert-frame`, tabId }));
     assert.match(held, /^Navigation did not complete: the page stopped responding while loading, most likely because it opened a dialog/);
+    // Firefox keeps `attention` on the tab until it is selected: the 7 s load that follows is slow, not held.
+    const slow = textOf(await mcp.call('navigate', { url: `${B}/slow-page`, tabId }));
+    assert.match(slow, /^Navigated to http:\/\/127\.0\.0\.1:8765\/slow-page/);
     await mcp.call('navigate', { url: `${B}/actions`, tabId });
   });
 
@@ -550,6 +557,35 @@ try {
     await mcp.call('tabs_close_mcp', { tabId: ids[0] });
   });
 
+  await step('a click names only the tabs its own page opened', async () => {
+    const second = Number(/Tab ID: (\d+)/.exec(textOf(await mcp.call('tabs_create_mcp')))[1]);
+    await mcp.call('navigate', { url: `${B}/opener-timer`, tabId: second });
+    await mcp.call('navigate', { url: `${B}/busy`, tabId });
+    const arm = /button "Open soon" \[(ref_\d+)\]/.exec(textOf(await mcp.call('read_page', { tabId: second, filter: 'interactive' })))[1];
+    const go = /button "Keep changing" \[(ref_\d+)\]/.exec(textOf(await mcp.call('read_page', { tabId, filter: 'interactive' })))[1];
+    await mcp.call('computer', { action: 'left_click', ref: arm, tabId: second }); // its window opens one second from now
+    const click = textOf(await mcp.call('computer', { action: 'left_click', ref: go, tabId })); // the page keeps changing for 2 s
+    assert.ok(!/opened in a new tab/.test(click), `the other tab's window is not this click's: ${click}`);
+    await sleep(1200);
+    const ids = [...textOf(await mcp.call('tabs_context_mcp')).matchAll(/"tabId":(\d+)/g)].map((m) => Number(m[1])).filter((id) => id !== tabId && id !== second);
+    assert.equal(ids.length, 1, 'the window the other tab opened joined the session');
+    for (const id of [...ids, second]) await mcp.call('tabs_close_mcp', { tabId: id });
+    await mcp.call('navigate', { url: `${B}/actions`, tabId });
+  });
+
+  await step('save_to_disk from two sessions at once gives each its own file', async () => {
+    const other = mcpClient();
+    await other.rpc('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'e2e5', version: '0' } });
+    const t = Number(/tabId (\d+)/.exec(textOf(await other.call('tabs_context_mcp', { createIfEmpty: true })))[1]);
+    await other.call('navigate', { url: `${B}/plain`, tabId: t });
+    const shots = await Promise.all([mcp, other].map((c, i) => c.call('computer', { action: 'screenshot', save_to_disk: true, tabId: i ? t : tabId })));
+    const files = shots.map((r) => /^Saved to (.+\.png)$/m.exec(textOf(r))?.[1]);
+    assert.ok(files.every(Boolean), shots.map(textOf).join(' | '));
+    assert.notEqual(files[0], files[1]);
+    for (const f of files) assert.equal(fs.readFileSync(f).subarray(0, 8).toString('hex'), '89504e470d0a1a0a', f);
+    other.proc.kill();
+  });
+
   await step('parallel calls of one session are serialized', async () => {
     const rs = await Promise.all([mcp.call('tabs_create_mcp'), mcp.call('tabs_create_mcp')]);
     const ids = rs.map((r) => Number(/Tab ID: (\d+)/.exec(textOf(r))[1]));
@@ -597,6 +633,15 @@ try {
   await step("resize_window never resizes the user's window", async () => {
     const t = textOf(await mcp.call('resize_window', { tabId, width: 900, height: 700 }));
     assert.match(t, new RegExp(`^Successfully resized window containing tab ${tabId} to 900x700 pixels. The tab was moved to a window of its own`));
+  });
+
+  await step('a dialog on load in a tab alone in its window is not marked by Firefox: the load timeout answers', async () => {
+    // Documented limit: Firefox sets `attention` only for background tabs that share their window.
+    const t0 = Date.now();
+    const r = textOf(await mcp.call('navigate', { url: `${B}/alert-frame`, tabId }));
+    assert.match(r, /^Navigation did not complete \(still loading after 30 s\)\. Current page: /);
+    assert.ok(Date.now() - t0 >= 29000, `waited for the timeout: ${Date.now() - t0} ms`);
+    await mcp.call('navigate', { url: `${B}/actions`, tabId });
   });
 
   await step('a resized tab is still closed at session end; late redirects to a login page are flagged', async () => {

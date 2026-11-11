@@ -24,7 +24,8 @@ setInterval(() => { new Image().src = '/api/probe?d=' + encodeURIComponent(JSON.
 <label><input type="checkbox" id="plain"> Plain box</label>
 <input id="pw" type="password" aria-label="Secret field">
 <p>${'Long line of text. '.repeat(400)}</p></main>`)],
-  '/unsaved': [{}, page('Unsaved fixture', `<h1>Unsaved</h1><script>addEventListener('beforeunload', (e) => { e.preventDefault(); e.returnValue = ''; });</script>`)],
+  '/tiny': [{}, page('Tiny fixture', '<p>too short</p>')], // under 10 characters of text
+  '/unsaved': [{}, page('Unsaved fixture', `<h1>Unsaved changes page</h1><script>addEventListener('beforeunload', (e) => { e.preventDefault(); e.returnValue = ''; });</script>`)],
   '/csp': [{ 'Content-Security-Policy': "script-src 'self'; style-src 'self'" }, page('CSP fixture', '<h1 id="t">Strict CSP</h1>')],
   '/style-csp': [{ 'Content-Security-Policy': "style-src 'self'" }, page('Style CSP fixture', '<h1>Strict style CSP</h1>')],
   '/redirect': [{ Location: 'http://127.0.0.1:8765/plain' }, '', 302],
@@ -39,6 +40,9 @@ setInterval(() => { new Image().src = '/api/probe?d=' + encodeURIComponent(JSON.
   '/bye': [{}, page('Bye fixture', `<h1>Bye</h1><script>addEventListener('pagehide', () => navigator.sendBeacon('/api/bye'));</script>`)],
   '/bye-login': [{}, page('Bye login fixture', `<form><label>Password <input type="password"></label></form><script>addEventListener('pagehide', () => navigator.sendBeacon('/api/bye'));</script>`)],
   '/opener': [{}, page('Opener fixture', '<a id="pop" href="/plain" target="_blank" style="display:block;padding:40px">Open in a new tab</a>')],
+  // A tab of the session that opens a window of its own a second after its button is clicked, and a page that keeps changing for two seconds.
+  '/opener-timer': [{}, page('Timer opener fixture', `<button id="arm" onclick="setTimeout(() => window.open('/plain'), 1000)">Open soon</button>`)],
+  '/busy': [{}, page('Busy fixture', `<button id="go" onclick="let n = 0; const t = setInterval(() => { document.body.append(document.createElement('p')).textContent = 'tick ' + n; if (++n > 10) clearInterval(t); }, 200)">Keep changing</button>`)],
   '/child': [{}, page('Child', '<button id="inner" onclick="this.textContent=\'inner clicked\'">Inner button</button>')],
   '/data.json': [{ 'Content-Type': 'application/json; charset=utf-8' }, '{"items":[1,2]}'],
   '/data-utf8.json': [{ 'Content-Type': 'application/json' }, '{"city":"città","note":"naïve café"}'], // no charset: UTF-8 by definition
