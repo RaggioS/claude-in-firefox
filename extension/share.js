@@ -11,7 +11,7 @@ var CifShare = (() => {
   // before any request goes to the next request without a question only while solo() says that one session exists
   // and the request comes from a session that existed at the offer (sessions() lists the live ones).
   function create({ eligible, grant, changed, asked, solo = () => true, sessions = () => [], askMs = 110000, heldMs = 300000 }) {
-    let ask = null; // { id, sid, key, hint, resolve, timer, busy }
+    let ask = null; // { id, sid, key, hint, resolve, timer, busy, expired }
     let held = null; // { tab, sids, timer }: a tab the user offered from the toolbar menu before Claude asked
     let count = 0;
 
@@ -47,12 +47,13 @@ var CifShare = (() => {
           const { tab } = held;
           drop();
           const r = await give(sid, tab);
-          if (r) return r;
+          if (r) return r.tab ? { ...r, offered: true } : r;
           if (ask) return busy(sid);
         }
         return new Promise((resolve) => {
           const a = { id: ++count, sid, key, hint, resolve, busy: false };
-          a.timer = setTimeout(() => { if (!a.busy) settle(a, { text: NONE }); }, askMs);
+          // An answer being checked ends the request itself; if that finds no tab to share, the time is already up.
+          a.timer = setTimeout(() => { a.expired = true; if (!a.busy) settle(a, { text: NONE }); }, askMs);
           ask = a;
           changed();
           asked();
@@ -67,7 +68,11 @@ var CifShare = (() => {
         if (yes) {
           a.busy = true;
           result = await give(a.sid, tab, () => ask === a);
-          if (!result) { a.busy = false; return null; }
+          if (!result) {
+            a.busy = false;
+            if (a.expired) settle(a, { text: NONE });
+            return null;
+          }
         }
         settle(a, result);
         return result;

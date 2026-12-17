@@ -200,7 +200,7 @@ async function handleRequest({ sid, id, method, params }) {
       if (Date.now() >= deadline) { cancelled.set(ctx.key, Date.now()); throw timeoutError(name); }
       return Promise.race([
         runTool(ctx, name, params.input ?? {}, params.host ?? {}),
-        sleep(deadline - Date.now()).then(() => { cancelled.set(ctx.key, Date.now()); throw timeoutError(name); }),
+        sleep(deadline - Date.now()).then(() => { cancelled.set(ctx.key, Date.now()); share.cancelKey(ctx.key); throw timeoutError(name); }),
       ]);
     };
     result = await (name === 'request_user_tab' ? run() : serial(sid, run));
@@ -1552,6 +1552,7 @@ const TOOLS = {
     // The hint is the model's text, shown to the user in the answer UI: one short line of plain characters.
     const r = await share.request(ctx.sid, hint?.replace(/\p{C}/gu, ' ').replace(/\s+/g, ' ').trim().slice(0, 40) || undefined, ctx.key);
     if (r.tab) ctx.granted = r.tab.id; // runOne ends the share again when this call fails from here on
+    if (r.offered) notify(ctx.s.project ? `Shared this tab with Claude · ${ctx.s.project}` : 'Shared this tab with Claude'); // no question was asked: say where it went
     ensureLive(ctx);
     if (!r.tab) return { text: r.text, context: 'none' };
     ctx.tabId = r.tab.id;
@@ -1577,6 +1578,7 @@ const TOOLS = {
       tabId = (await liveTabs(ctx.s))[0].id;
     }
     const current = await requireTab(ctx, tabId);
+    const own = !ctx.s.tabs.has(tabId); // a tab the user shared: never sent to about:blank, even when sharing ended meanwhile
     if (target) ctx.url = target;
     ensureLive(ctx);
     let discarded = '';
@@ -1617,8 +1619,8 @@ const TOOLS = {
     const blocked = load.blocked || deniedWeb(tab.url);
     if (blocked) {
       // A redirect (or history entry) landed on a denied site: leave it right away. The user's own shared tab stays where it is.
-      if (ctx.s.shared.has(tabId)) unshare(ctx.s, tabId);
-      else await browser.tabs.update(tabId, { url: 'about:blank' }).catch(() => {});
+      if (!own) await browser.tabs.update(tabId, { url: 'about:blank' }).catch(() => {});
+      else if (ctx.s.shared.has(tabId)) unshare(ctx.s, tabId);
       throw new Error(`Blocked: the page went to a blocked site. ${blocked}`);
     }
     const verb = url === 'back' ? 'Navigated back to' : url === 'forward' ? 'Navigated forward to' : 'Navigated to';

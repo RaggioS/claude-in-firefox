@@ -133,7 +133,7 @@ test('share: the toolbar menu answers a request or keeps an offer for the next o
   assert.equal(await share.offer(tab), 'held');
   assert.equal(share.state().held, 7);
   log.length = 0;
-  same(await share.request('b'), { tab });
+  same(await share.request('b'), { tab, offered: true });
   assert.equal(log.includes('asked'), false);
   assert.equal(share.state().held, null);
 
@@ -171,7 +171,7 @@ test('share: an offer goes unasked only to a lone session that was there, and no
 
   live = ['a'];
   assert.equal(await share.offer(tab), 'held');
-  same(await share.request('a'), { tab });
+  same(await share.request('a'), { tab, offered: true });
 
   const slow = make({ eligible: async () => { await sleep(20); return 'ok'; } });
   const q = slow.share.request('a');
@@ -216,6 +216,24 @@ test('share: an offer ends with the session, and a session that connects later d
   assert.equal(share.state().held, 7);
   share.started('d');
   assert.equal(share.state().held, null);
+});
+
+test('share: a request whose time ran out while its answer was being checked still ends', async () => {
+  let verdict = 'refused';
+  const { share } = make({ eligible: async () => { await sleep(60); return verdict; }, askMs: 20 });
+  const p = share.request('a');
+  assert.equal(await share.answer(askId(share), tab, true), null); // the timer fired while the tab was checked
+  same(await p, { text: NONE });
+  assert.equal(share.state().ask, null);
+});
+
+test('share: a tab given from an offer without a question says so', async () => {
+  const { share } = make();
+  assert.equal(await share.offer(tab), 'held');
+  same(await share.request('a'), { tab, offered: true });
+  const p = share.request('a');
+  same(await share.answer(askId(share), tab, true), { tab }); // an answered question is not "offered"
+  same(await p, { tab });
 });
 
 test('share: a refused tab is not offered', async () => {
