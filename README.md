@@ -5,6 +5,9 @@ an MCP server. Claude Code gets the same browser tools as Claude in Chrome (`mcp
 same tool names, inputs and result texts, matching Claude in Chrome 1.0.112 and Claude Code 2.1.351) and uses them in your everyday, logged-in Firefox profile. No debugging mode
 and no separate profile are needed.
 
+Unofficial project, not affiliated with or endorsed by Anthropic or Mozilla. Claude is a trademark of Anthropic, PBC;
+Firefox is a trademark of the Mozilla Foundation.
+
 ## Install
 
 You need Firefox 156 or later (the regular installer from mozilla.org, not the Microsoft Store version), Node 20 or
@@ -161,3 +164,7 @@ Releasing a new version: bump the version in `package.json`, `extension/manifest
 with `npm run sign` or by uploading `npm run build`'s zip in the AMO Developer Hub ("On your own", with the
 source and build notes). Put the signed file in `dist/` as `claude_for_firefox-<version>.xpi`. The plugin
 offers it to Firefox when it is newer than the installed extension.
+
+## License
+
+MIT, see `LICENSE`. Third-party code in `extension/vendor` and `host/vendor` keeps its own license.
