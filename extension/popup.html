@@ -25,11 +25,30 @@
   li time { color: var(--muted); font-variant-numeric: tabular-nums; }
   li .bad { color: var(--danger); }
   .empty { color: var(--muted); padding: 4px 2px; }
+  #ask { margin-top: 10px; padding: 10px 12px; border-radius: var(--radius); background: var(--surface); border: 2px solid var(--accent); }
+  #ask[hidden] { display: none; }
+  #ask strong { display: block; font-size: 14px; }
+  #ask p { margin: 6px 0 0; overflow-wrap: anywhere; }
+  #ask .muted { color: var(--muted); }
+  #ask .host { font-size: 15px; font-weight: 600; }
+  #ask [hidden] { display: none; }
+  #ask .row { margin-bottom: 0; }
 </style>
 <header id="head" data-state="offline">
   <span class="dot" aria-hidden="true"></span>
   <div class="status" role="status" aria-live="polite"><strong id="status">Not connected</strong><small id="detail"></small></div>
 </header>
+<section id="ask" role="alertdialog" aria-labelledby="ask-title" hidden>
+  <strong id="ask-title">Let Claude use this tab?</strong>
+  <p id="ask-project" class="muted"></p>
+  <p id="ask-host" class="host"></p>
+  <p id="ask-page" class="muted"></p>
+  <p id="ask-hint" class="muted"></p>
+  <div class="row">
+    <button id="decline" class="quiet" type="button">Not now</button>
+    <button id="share" type="button">Share tab</button>
+  </div>
+</section>
 <div class="row">
   <button id="pause" class="quiet" type="button">Pause</button>
   <button id="stop" class="danger" type="button">Stop</button>

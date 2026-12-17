@@ -2,7 +2,7 @@
 
 Claude in Chrome, for Firefox. A Claude Code plugin made of a Firefox extension, a native messaging host and
 an MCP server. Claude Code gets the same browser tools as Claude in Chrome (`mcp__plugin_firefox-browser_firefox__*`:
-same tool names, inputs and result texts, matching Claude in Chrome 1.0.106) and uses them in your everyday, logged-in Firefox profile. No debugging mode
+same tool names, inputs and result texts, matching Claude in Chrome 1.0.112 and Claude Code 2.1.351) and uses them in your everyday, logged-in Firefox profile. No debugging mode
 and no separate profile are needed.
 
 ## Install
@@ -84,6 +84,22 @@ Claude Code ──stdio──▶ MCP server (one per session)
   from a Claude tab (for example with a middle click) are yours, not Claude's. Nothing runs in your tabs
   outside a session.
 
+### Sharing a tab of yours
+
+When you point Claude at a tab you already have open ("look at my tab"), Claude calls `request_user_tab`. Firefox
+opens the Claude for Firefox toolbar popup with **Let Claude use this tab?**, the project that asks and the site of the tab in front: **Share tab** or
+**Not now**. Only that popup answers (or the toolbar button's right-click menu, **Let Claude use this tab**, which
+keeps your offer for 5 minutes until the Claude session that was running asks). A web page, the host and Claude itself cannot answer for you.
+If Firefox is in the background, a notification asks you to open the popup.
+
+- A shared tab stays in your own tab group, is never closed by Claude Code, and Claude is told not to navigate it
+  away unless you ask.
+- Sharing ends when the session ends, when you press Stop or Pause, when you choose **Stop sharing this tab** in
+  the toolbar button's right-click menu, when the tab closes, when you move it to another site yourself, or when it moves to a site on your deny-list. Claude's
+  frame, cursor and page hooks are then removed from the tab.
+- Only one request is open at a time across Claude Code sessions; it ends without a tab after 110 seconds.
+- The new `menus` permission is only for that right-click menu. Firefox shows no extra prompt for it.
+
 ## Privacy and safety
 
 - Deny-list: by default, password managers, Google, Microsoft and Apple account pages, PayPal, major
@@ -92,6 +108,10 @@ Claude Code ──stdio──▶ MCP server (one per session)
   sites, including when they are embedded in another page.
 - Pages that need you are flagged: login forms, CAPTCHAs and payment forms. Claude is told to ask you, the
   window flashes and a notification is shown: click it to open Claude's tab. These pages are never recorded.
+- `javascript_tool` does not run while a password field in the page (or in its same-origin frames and shadow roots)
+  holds a value, as in Claude in Chrome (a result is also withheld when one appears while the script runs, as a best
+  effort: only the check before the run is a guarantee). Firefox cannot tell a password a manager filled in from one you typed, so
+  both count; `get_page_text`, `read_page` and the other tools keep working.
 - The audit log keeps the tool, the action and Claude's own summary. It never stores typed text.
 - In network logs, header values outside a short allow-list are redacted, as are secret-looking query
   values. Tab lists and navigation results show URLs without userinfo and with the values of secret-looking
@@ -114,6 +134,15 @@ Claude Code ──stdio──▶ MCP server (one per session)
 - `list_downloads` lists the files your session's tabs downloaded.
 - `read_page` accepts `grep` and `ignore_selectors`. `read_network_requests` accepts `include_headers`.
 - `tabs_create_mcp` accepts an optional `url`.
+- Input that arrives as JSON text where a number, array or object belongs (`"tabId": "123"`) is refused with a message
+  that says how to send it.
+
+## Claude Code notes
+
+- The MCP server is local (stdio), so it works with any Claude Code authentication, including an API key, Bedrock or
+  Vertex: no claude.ai login is needed.
+- Claude Code's auto mode (since 2.1.340) can block browser actions that its safety check flags. That check is Claude
+  Code's, not this plugin's.
 
 `docs/chrome-parity.md` lists every result format.
 

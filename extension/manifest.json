@@ -1,7 +1,7 @@
 {
   "manifest_version": 2,
   "name": "Claude for Firefox",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Lets Claude Code use your Firefox: open tabs in its own group, read pages, click, type and take screenshots.",
   "permissions": [
     "tabs",
@@ -12,6 +12,7 @@
     "webRequestBlocking",
     "nativeMessaging",
     "notifications",
+    "menus",
     "downloads",
     "clipboardWrite",
     "storage",
@@ -23,6 +24,7 @@
       "keys.js",
       "privacy.js",
       "labels.js",
+      "share.js",
       "load.js",
       "vendor/gifenc.js",
       "background.js",

@@ -26,6 +26,26 @@ if (!globalThis.__cifAgent) {
     return new Promise((resolve, reject) => v.then(exportFunction(resolve, window), exportFunction(reject, window)));
   }
 
+  // Claude in Chrome refuses javascript_tool while a saved password may sit in the page, because the script could
+  // read it. Firefox cannot tell a filled password from a typed one, so any password field holding a value counts
+  // (type password, or marked as one by autocomplete, which covers a show-password toggle). Searched where the
+  // script can reach: this document, its shadow roots and same-origin frames.
+  const PASSWORD_REFUSED = "Security check failed: a saved password may have been filled into this tab, so Claude's script did not run. Use a different tab, on a different site, or the person using this browser can finish here.";
+  const PASSWORD_FIELD = 'input[type="password" i], input[autocomplete~="current-password" i], input[autocomplete~="new-password" i]';
+  // Shadow trees are finite and all searched; only the depth of nested documents is limited.
+  function holdsPassword(root, frames = 0) {
+    for (const f of root.querySelectorAll(PASSWORD_FIELD)) if (f.value) return true;
+    for (const el of root.querySelectorAll('*')) {
+      const shadow = el.openOrClosedShadowRoot;
+      if (shadow && holdsPassword(shadow, frames)) return true;
+      if (frames >= 5 || !/^(IFRAME|FRAME|OBJECT|EMBED)$/.test(el.tagName)) continue;
+      let doc = null;
+      try { doc = el.contentDocument; } catch {}
+      if (doc && holdsPassword(doc, frames + 1)) return true;
+    }
+    return false;
+  }
+
   const ops = {
     href: () => location.href,
 
@@ -73,7 +93,13 @@ if (!globalThis.__cifAgent) {
     async evaluate(code) {
       try { window.eval('0'); }
       catch { return { error: "JavaScript execution error: this page's Content Security Policy blocks JavaScript evaluation. Use read_page, find, get_page_text or computer instead." }; }
-      try { return { value: cap(serialize(await settle(window.eval(code)))) }; }
+      if (holdsPassword(document)) return { error: PASSWORD_REFUSED };
+      try {
+        const value = cap(serialize(await settle(window.eval(code))));
+        // Best effort: a script that makes the page fill in a saved password (a login frame) has its result withheld,
+        // but it can still empty the field or send the value away first. Only the check before the run protects.
+        return holdsPassword(document) ? { error: PASSWORD_REFUSED } : { value };
+      }
       catch (e) { return { error: `JavaScript execution error: ${errorText(e)}` }; }
     },
 

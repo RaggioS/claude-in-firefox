@@ -99,6 +99,8 @@ try {
     assert.equal(init.result.serverInfo.name, 'claude-in-firefox');
     const { result } = await mcp.rpc('tools/list', {});
     assert.ok(result.tools.some((t) => t.name === 'navigate'));
+    assert.ok(result.tools.some((t) => t.name === 'request_user_tab'));
+    assert.equal(result.tools.find((t) => t.name === 'read_page')._meta['anthropic/maxResultSizeChars'], 500000);
   });
 
   await step('tabs_context_mcp createIfEmpty', async () => {
@@ -251,6 +253,7 @@ try {
   });
 
   await step('Chrome 1.0.106: a page replaced during javascript_tool is reported', async () => {
+    await mcp.call('navigate', { url: `${B}/chrome106`, tabId }); // the step above typed a password into this page: scripts refuse until it is gone
     const r = await mcp.call('javascript_tool', { action: 'javascript_exec', text: "location.href = '/plain'; await new Promise(() => {})", tabId });
     assert.ok(r.isError);
     assert.match(first(r), /^Security check failed: the page changed while Claude was using it, so the script may already have run and the result was dropped\. Re-read the tab state before retrying\./);
@@ -627,6 +630,37 @@ try {
     const r = await other.call('get_page_text', { tabId });
     assert.ok(r.isError);
     other.proc.kill();
+  });
+
+  await step('javascript_tool refuses while a password sits in the page; other tools still read it', async () => {
+    await mcp.call('navigate', { url: `${B}/password-filled`, tabId });
+    const r = await mcp.call('javascript_tool', { action: 'javascript_exec', text: '1 + 1', tabId });
+    assert.ok(r.isError);
+    assert.match(first(r), /^Security check failed: a saved password may have been filled into this tab, so Claude's script did not run\./);
+    assert.match(textOf(await mcp.call('get_page_text', { tabId })), /Visible text/);
+    await mcp.call('navigate', { url: `${B}/actions`, tabId });
+    assert.equal(first(await mcp.call('javascript_tool', { action: 'javascript_exec', text: '1 + 1', tabId })), '2');
+  });
+
+  await step('request_user_tab: one request at a time; nothing but the extension UI can answer it', async () => {
+    const start = async (name) => {
+      const c = mcpClient();
+      await c.rpc('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name, version: '0' } });
+      return c;
+    };
+    const asking = await start('e2e-ask');
+    const second = await start('e2e-ask2');
+    const pending = asking.call('request_user_tab', { hint: 'e2e' });
+    await sleep(1500);
+    const busy = await second.call('request_user_tab', {});
+    assert.match(first(busy), /^No tab was shared\. Another Claude session is already asking the user for a tab, so a tab they share now goes there\. Tell the user, and don't retry\.$/);
+    // Calls of other sessions go on while one is asking, and a model cannot answer for the user.
+    assert.match(textOf(await second.call('tabs_context_mcp')), /No MCP tab group exists/);
+    const batch = await second.call('browser_batch', { actions: [{ name: 'request_user_tab', input: {} }] });
+    assert.match(textOf(batch), /request_user_tab cannot run inside browser_batch/);
+    asking.proc.kill(); // the asking session ends: its request ends with it
+    await pending;
+    second.proc.kill();
   });
 
   // Last: it moves the main tab to a window of its own.
