@@ -32,16 +32,16 @@ if (!globalThis.__cifAgent) {
   // script can reach: this document, its shadow roots and same-origin frames.
   const PASSWORD_REFUSED = "Security check failed: a saved password may have been filled into this tab, so Claude's script did not run. Use a different tab, on a different site, or the person using this browser can finish here.";
   const PASSWORD_FIELD = 'input[type="password" i], input[autocomplete~="current-password" i], input[autocomplete~="new-password" i]';
-  function holdsPassword(root, depth = 0) {
+  // Shadow trees are finite and all searched; only the depth of nested documents is limited.
+  function holdsPassword(root, frames = 0) {
     for (const f of root.querySelectorAll(PASSWORD_FIELD)) if (f.value) return true;
-    if (depth > 5) return false;
     for (const el of root.querySelectorAll('*')) {
       const shadow = el.openOrClosedShadowRoot;
-      if (shadow && holdsPassword(shadow, depth + 1)) return true;
-      if (!/^(IFRAME|FRAME)$/.test(el.tagName)) continue;
+      if (shadow && holdsPassword(shadow, frames)) return true;
+      if (frames >= 5 || !/^(IFRAME|FRAME|OBJECT|EMBED)$/.test(el.tagName)) continue;
       let doc = null;
       try { doc = el.contentDocument; } catch {}
-      if (doc && holdsPassword(doc, depth + 1)) return true;
+      if (doc && holdsPassword(doc, frames + 1)) return true;
     }
     return false;
   }
@@ -96,7 +96,8 @@ if (!globalThis.__cifAgent) {
       if (holdsPassword(document)) return { error: PASSWORD_REFUSED };
       try {
         const value = cap(serialize(await settle(window.eval(code))));
-        // A script can make the page fill in a saved password (a login frame): its result is then withheld.
+        // Best effort: a script that makes the page fill in a saved password (a login frame) has its result withheld,
+        // but it can still empty the field or send the value away first. Only the check before the run protects.
         return holdsPassword(document) ? { error: PASSWORD_REFUSED } : { value };
       }
       catch (e) { return { error: `JavaScript execution error: ${errorText(e)}` }; }

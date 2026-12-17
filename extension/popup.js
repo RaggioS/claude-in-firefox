@@ -4,20 +4,22 @@ const $ = (id) => document.getElementById(id);
 const el = (tag, cls, text) => Object.assign(document.createElement(tag), cls ? { className: cls } : {}, text != null ? { textContent: text } : {});
 const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
 
-async function send(cmd, tab) {
-  render(await browser.runtime.sendMessage({ type: 'popup', cmd, tab }));
+async function send(cmd, tab, askId) {
+  render(await browser.runtime.sendMessage({ type: 'popup', cmd, tab, askId }));
 }
 
 // Claude asked for one of the user's tabs (request_user_tab): the tab in front is the one to share. Only this
 // page can answer, with a click on a button of its own. The popup can open by itself, over what the user is doing:
 // "Share tab" waits a moment after the question appears or the tab changes, so a stray click never shares a tab.
 let target = null;
-let shown = null; // the question on screen: the tab it is about
+let askId = null;
+let shown = null; // the question on screen: the request and the tab it is about
 let armed = null; // the question whose button may be used
 function renderAsk(ask) {
   $('ask').hidden = !ask;
   target = ask?.tab ?? null;
-  const key = ask && `${target?.id} ${target?.url}`;
+  askId = ask?.id ?? null;
+  const key = ask && `${ask.id} ${target?.id} ${target?.url}`;
   if (key !== shown) {
     shown = key;
     armed = null;
@@ -25,8 +27,13 @@ function renderAsk(ask) {
   }
   if (!ask) return;
   const { tab, hint } = ask;
-  $('ask-tab').textContent = !tab ? 'There is no tab to share.' : tab.verdict === 'refused' ? 'This tab can’t be shared with Claude. Try another tab.'
-    : `${tab.title} — ${tab.host}${tab.verdict === 'blocked' ? ' (a site Claude can’t use)' : ''}`;
+  const refused = !tab || tab.verdict === 'refused';
+  // The site comes first and alone: the page title is the page's own text and can claim anything.
+  $('ask-project').textContent = `Asked by ${ask.project}`;
+  $('ask-host').textContent = !tab ? 'There is no tab to share.' : refused ? 'This tab can’t be shared with Claude. Try another tab.'
+    : `${tab.host}${tab.verdict === 'blocked' ? ' (a site Claude can’t use)' : ''}`;
+  $('ask-page').textContent = refused ? '' : tab.title;
+  $('ask-page').hidden = refused || !tab.title;
   $('ask-hint').textContent = hint ? `Claude is looking for: “${hint}”` : '';
   $('ask-hint').hidden = !hint;
   $('share').disabled = armed !== key || !canShare(tab);
@@ -68,7 +75,7 @@ function render({ hold, sessions, audit, connected, ask }) {
 
 $('pause').addEventListener('click', () => send($('pause').textContent === 'Pause' ? 'pause' : 'resume'));
 $('stop').addEventListener('click', () => send('stop'));
-$('share').addEventListener('click', () => target && send('share', { id: target.id, url: target.url }));
-$('decline').addEventListener('click', () => send('decline'));
+$('share').addEventListener('click', () => target && send('share', { id: target.id, url: target.url }, askId));
+$('decline').addEventListener('click', () => send('decline', null, askId));
 send('state');
 setInterval(() => send('state'), 1500);

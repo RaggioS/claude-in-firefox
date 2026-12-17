@@ -87,9 +87,9 @@ Claude Code ──stdio──▶ MCP server (one per session)
 ### Sharing a tab of yours
 
 When you point Claude at a tab you already have open ("look at my tab"), Claude calls `request_user_tab`. Firefox
-opens the Claude for Firefox toolbar popup with **Let Claude use this tab?** and the tab in front: **Share tab** or
+opens the Claude for Firefox toolbar popup with **Let Claude use this tab?**, the project that asks and the site of the tab in front: **Share tab** or
 **Not now**. Only that popup answers (or the toolbar button's right-click menu, **Let Claude use this tab**, which
-keeps your offer for 5 minutes until Claude asks). A web page, the host and Claude itself cannot answer for you.
+keeps your offer for 5 minutes until the Claude session that was running asks). A web page, the host and Claude itself cannot answer for you.
 If Firefox is in the background, a notification asks you to open the popup.
 
 - A shared tab stays in your own tab group, is never closed by Claude Code, and Claude is told not to navigate it
@@ -109,7 +109,8 @@ If Firefox is in the background, a notification asks you to open the popup.
 - Pages that need you are flagged: login forms, CAPTCHAs and payment forms. Claude is told to ask you, the
   window flashes and a notification is shown: click it to open Claude's tab. These pages are never recorded.
 - `javascript_tool` does not run while a password field in the page (or in its same-origin frames and shadow roots)
-  holds a value, as in Claude in Chrome. Firefox cannot tell a password a manager filled in from one you typed, so
+  holds a value, as in Claude in Chrome (a result is also withheld when one appears while the script runs, as a best
+  effort: only the check before the run is a guarantee). Firefox cannot tell a password a manager filled in from one you typed, so
   both count; `get_page_text`, `read_page` and the other tools keep working.
 - The audit log keeps the tool, the action and Claude's own summary. It never stores typed text.
 - In network logs, header values outside a short allow-list are redacted, as are secret-looking query

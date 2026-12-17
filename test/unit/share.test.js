@@ -26,16 +26,34 @@ function make(over = {}) {
   });
   return { share, log };
 }
+const askId = (share) => share.state().ask.id;
+const grants = (log) => log.filter((l) => l.startsWith('grant')).length;
 
 test('share: the user answers the open request', async () => {
   const { share, log } = make();
-  const p = share.request('a', 'bank');
-  same(share.state(), { ask: { sid: 'a', hint: 'bank' }, held: null });
+  const p = share.request('a', 'bank', 'a:1');
+  same(share.state(), { ask: { id: 1, sid: 'a', hint: 'bank' }, held: null });
   assert.equal(log.includes('asked'), true);
-  same(await share.answer(tab, true), { tab });
+  same(await share.answer(1, tab, true), { tab });
   same(await p, { tab });
   assert.equal(log.includes('grant a 7'), true);
   assert.equal(share.state().ask, null);
+});
+
+test('share: an answer carries the request it was given for', async () => {
+  const { share, log } = make();
+  const a = share.request('a');
+  const first = askId(share);
+  await share.answer(first, null, false); // Not now
+  same(await a, { text: NONE });
+  const b = share.request('b'); // another session asks right after
+  assert.notEqual(askId(share), first);
+  assert.equal(await share.answer(first, tab, true), null); // the click was for the first request
+  assert.equal(await share.answer(first, null, false), null);
+  assert.notEqual(share.state().ask, null);
+  assert.equal(grants(log), 0);
+  same(await share.answer(askId(share), tab, true), { tab });
+  same(await b, { tab });
 });
 
 test('share: one request at a time across sessions, a second answer does nothing', async () => {
@@ -43,45 +61,66 @@ test('share: one request at a time across sessions, a second answer does nothing
   const p = share.request('a');
   same(await share.request('b'), { text: BUSY });
   same(await share.request('a'), { text: NONE });
-  const first = share.answer(tab, true);
-  assert.equal(await share.answer(tab, true), null); // already being answered
+  const id = askId(share);
+  const first = share.answer(id, tab, true);
+  assert.equal(await share.answer(id, tab, true), null); // already being answered
   same(await first, { tab });
   await p;
-  assert.equal(log.filter((l) => l.startsWith('grant')).length, 1);
-  assert.equal(await share.answer(tab, true), null); // no request open
+  assert.equal(grants(log), 1);
+  assert.equal(await share.answer(id, tab, true), null); // no request open
 });
 
-test('share: Not now, timeout, cancel and reset all end with the plain answer', async () => {
+test('share: Not now, timeout, cancel by session or by call, and reset all end with the plain answer', async () => {
   const { share } = make();
   let p = share.request('a');
-  await share.answer(null, false);
+  await share.answer(askId(share), null, false);
   same(await p, { text: NONE });
-  same(await share.request('a'), { text: NONE });
-  assert.equal(share.state().ask, null);
   p = share.request('a');
-  same(await p, { text: NONE });
+  same(await p, { text: NONE }); // timeout
   p = share.request('a');
   share.cancel('b'); // another session ends: nothing happens
   assert.notEqual(share.state().ask, null);
   share.cancel('a');
+  same(await p, { text: NONE });
+  p = share.request('a', undefined, 'a:7');
+  share.cancelKey('a:8'); // another call of the same session: nothing happens
+  assert.notEqual(share.state().ask, null);
+  share.cancelKey('a:7');
   same(await p, { text: NONE });
   p = share.request('a');
   share.reset();
   same(await p, { text: NONE });
 });
 
-test('share: a blocked site, a changed tab and a failed grant are not shared', async () => {
-  for (const [verdict, text] of [['blocked', BLOCKED], ['refused', NONE]]) {
-    const { share, log } = make({ eligible: async () => verdict });
-    const p = share.request('a');
-    await share.answer(tab, true);
-    same(await p, { text });
-    assert.equal(log.some((l) => l.startsWith('grant')), false);
-    assert.equal(share.state().ask, null);
-  }
-  const { share } = make({ grant: () => { throw new Error('session ended'); } });
-  const p = share.request('a');
-  await share.answer(tab, true);
+test('share: a call that is refused at once never cancels the request that is waiting', async () => {
+  const { share } = make();
+  const waiting = share.request('a', undefined, 'a:1');
+  same(await share.request('b', undefined, 'b:1'), { text: BUSY });
+  share.cancelKey('b:1');
+  assert.notEqual(share.state().ask, null);
+  share.cancelKey('a:1');
+  same(await waiting, { text: NONE });
+});
+
+test('share: a blocked site ends the request, a tab that cannot be shared leaves it open', async () => {
+  let verdict = 'blocked';
+  const { share, log } = make({ eligible: async () => verdict });
+  let p = share.request('a');
+  same(await share.answer(askId(share), tab, true), { text: BLOCKED });
+  same(await p, { text: BLOCKED });
+  assert.equal(grants(log), 0);
+
+  verdict = 'refused';
+  p = share.request('a');
+  assert.equal(await share.answer(askId(share), tab, true), null); // the popup shows why; the user picks another tab
+  assert.notEqual(share.state().ask, null);
+  verdict = 'ok';
+  same(await share.answer(askId(share), tab, true), { tab });
+  same(await p, { tab });
+
+  const failing = make({ grant: () => { throw new Error('session ended'); } });
+  p = failing.share.request('a');
+  await failing.share.answer(askId(failing.share), tab, true);
   same(await p, { text: NONE });
 });
 
@@ -109,9 +148,20 @@ test('share: the toolbar menu answers a request or keeps an offer for the next o
   assert.equal(share.state().held, null); // the offer expired
 });
 
-test('share: an offer goes unasked only to a lone session, and nothing is shared once the request ended', async () => {
-  let sessions = 2;
-  const { share, log } = make({ solo: () => sessions === 1 });
+test('share: a tab the menu cannot offer leaves an open request open', async () => {
+  let verdict = 'refused';
+  const { share } = make({ eligible: async () => verdict });
+  const p = share.request('a');
+  assert.equal(await share.offer(tab), 'refused');
+  assert.notEqual(share.state().ask, null);
+  verdict = 'ok';
+  assert.equal(await share.offer(tab), 'answered');
+  same(await p, { tab });
+});
+
+test('share: an offer goes unasked only to a lone session that was there, and nothing is shared once the request ended', async () => {
+  let live = ['a', 'b'];
+  const { share, log } = make({ solo: () => live.length === 1, sessions: () => live });
   assert.equal(await share.offer(tab), 'held');
   const p = share.request('a'); // two sessions: the user is asked
   assert.equal(log.includes('asked'), true);
@@ -119,17 +169,53 @@ test('share: an offer goes unasked only to a lone session, and nothing is shared
   same(await p, { text: NONE });
   assert.equal(share.state().held, null);
 
-  sessions = 1;
+  live = ['a'];
   assert.equal(await share.offer(tab), 'held');
   same(await share.request('a'), { tab });
 
   const slow = make({ eligible: async () => { await sleep(20); return 'ok'; } });
   const q = slow.share.request('a');
-  const answered = slow.share.answer(tab, true);
+  const answered = slow.share.answer(askId(slow.share), tab, true);
   slow.share.cancel('a'); // the session ends while the tab is being checked
   await answered;
   same(await q, { text: NONE });
-  assert.equal(slow.log.some((l) => l.startsWith('grant')), false);
+  assert.equal(grants(slow.log), 0);
+});
+
+test('share: an offer that no longer qualifies opens a normal request', async () => {
+  let verdict = 'ok';
+  const { share, log } = make({ eligible: async () => verdict });
+  assert.equal(await share.offer(tab), 'held');
+  verdict = 'refused'; // the user went elsewhere in that tab
+  const p = share.request('a');
+  await sleep(5);
+  assert.equal(log.includes('asked'), true);
+  assert.notEqual(share.state().ask, null);
+  verdict = 'ok';
+  await share.answer(askId(share), tab, true);
+  same(await p, { tab });
+});
+
+test('share: an offer ends with the session, and a session that connects later does not inherit it', async () => {
+  let live = ['a'];
+  const { share, log } = make({ sessions: () => live, heldMs: 1000 });
+  assert.equal(await share.offer(tab), 'held');
+  share.dropHeld(); // a session ended
+  assert.equal(share.state().held, null);
+
+  assert.equal(await share.offer(tab), 'held');
+  share.started('b'); // another session connects: the offer was not meant for it
+  assert.equal(share.state().held, null);
+  same(await Promise.race([share.request('b'), sleep(20).then(() => 'asked')]), 'asked');
+  assert.equal(log.includes('asked'), true);
+  share.reset();
+
+  live = [];
+  assert.equal(await share.offer(tab), 'held'); // no session yet: the first one to connect takes it
+  share.started('c');
+  assert.equal(share.state().held, 7);
+  share.started('d');
+  assert.equal(share.state().held, null);
 });
 
 test('share: a refused tab is not offered', async () => {
@@ -138,7 +224,7 @@ test('share: a refused tab is not offered', async () => {
   assert.equal(share.state().held, null);
 });
 
-test('tools: request_user_tab, result size and read-only hints', () => {
+test('tools: request_user_tab and result size, no read-only hints', () => {
   const by = (n) => TOOLS.find((t) => t.name === n);
   const t = by('request_user_tab');
   assert.equal(t.description, "Ask the user to share a Firefox tab they already have open. Use only when they refer to their own tab or page. If none is shared, say so and don't ask again unless they ask.");
@@ -149,11 +235,9 @@ test('tools: request_user_tab, result size and read-only hints', () => {
     assert.ok(size > 0 && size <= 500000, n);
   }
   assert.ok(by('javascript_tool')._meta['anthropic/maxResultSizeChars'] >= 60000);
-  for (const n of ['read_page', 'get_page_text', 'find', 'list_downloads', 'list_connected_browsers']) {
-    assert.equal(by(n).annotations.readOnlyHint, true, n);
-    assert.equal(typeof by(n).annotations.title, 'string', n);
-  }
-  for (const tool of TOOLS) if (!tool.annotations?.readOnlyHint) assert.equal(tool.annotations?.readOnlyHint, undefined, tool.name);
+  // Claude Code would run readOnlyHint tools in parallel, but the extension queues a session's calls and the time limit
+  // of each starts on arrival: queued reads could time out.
+  for (const tool of TOOLS) assert.equal(tool.annotations, undefined, tool.name);
 });
 
 test('manifest: menus permission, share.js loads before the background script', () => {

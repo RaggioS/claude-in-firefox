@@ -33,7 +33,6 @@ let denyList = [];
 //          shared: Set<tabId> tabs the user shared (request_user_tab), ended: Set<tabId> shares that ended }
 const sessions = new Map();
 const sharedBy = new Map(); // tabId -> sid of the session the user shared it with
-let askKey = null; // ctx.key of the request_user_tab call that is waiting for the user
 
 // request_user_tab: the user shares a tab of their own, and only the extension's UI answers (toolbar popup or
 // menu, see popupCommand and shareMenu): nothing a page, the host or the model sends can.
@@ -41,6 +40,7 @@ const share = CifShare.create({
   eligible: shareable,
   grant: grantShare,
   solo: () => sessions.size === 1,
+  sessions: () => [...sessions.keys()],
   changed() { updateBadge(); if (!share.state().ask) browser.notifications.clear('cif-ask'); },
   asked() {
     browser.browserAction.openPopup().catch(() => browser.notifications.create('cif-ask', {
@@ -50,11 +50,13 @@ const share = CifShare.create({
   },
 });
 
-// What the user saw is what gets shared: the tab must still be there, on the same page, and a web page.
+// What the user saw is what gets shared: the tab must still be there, on the same site (a page may change its own URL
+// while the question is open), and a web page.
 async function shareable({ id, url }) {
   const tab = await browser.tabs.get(id).catch(() => null);
-  if (hold || !tab || tab.url !== url || !/^https?:/i.test(url) || isClaudeTab(id) || sharedBy.has(id)) return 'refused';
-  return CifPolicy.check(url, denyList) ? 'blocked' : 'ok';
+  const origin = (u) => { try { return new URL(u).origin; } catch { return null; } };
+  if (hold || !tab || !/^https?:/i.test(tab.url) || origin(tab.url) !== origin(url) || isClaudeTab(id) || sharedBy.has(id)) return 'refused';
+  return CifPolicy.check(tab.url, denyList) ? 'blocked' : 'ok';
 }
 
 function grantShare(sid, { id, url }) {
@@ -157,6 +159,7 @@ function connect() {
   port.onMessage.addListener(onHostMessage);
   port.onDisconnect.addListener(() => {
     port = null;
+    share.reset();
     for (const sid of [...sessions.keys()]) endSession(sid);
     setTimeout(connect, backoff);
     backoff = Math.min(backoff * 2, 10000);
@@ -175,7 +178,7 @@ const timeoutError = (name) => new Error(`The "${name}" tool did not respond in 
 async function handleRequest({ sid, id, method, params }) {
   if (method === 'cancel') {
     cancelled.set(`${sid}:${params?.id}`, Date.now());
-    if (askKey === `${sid}:${params?.id}`) share.cancel(sid); // the host gave up on request_user_tab
+    share.cancelKey(`${sid}:${params?.id}`); // the host gave up on request_user_tab
     return;
   }
   if (method === 'stash') { port?.postMessage({ type: 'response', sid, id, ...stashChunk(sid, params) }); return; }
@@ -308,6 +311,7 @@ function session(sid) {
   if (!s) {
     s = { tabs: new Set(), groupId: null, windowId: null, lastActive: Date.now(), frame: new Map(), hadTabs: false, shots: new Map(), seen: new Set(), opened: new Map(), shared: new Set(), ended: new Set() };
     sessions.set(sid, s);
+    share.started(sid);
     syncNetwork();
   }
   s.lastActive = Date.now();
@@ -322,6 +326,7 @@ function session(sid) {
 function endSession(sid, { close = false } = {}) {
   stash.delete(sid);
   share.cancel(sid);
+  share.dropHeld(); // an offer belongs to the sessions that were there when the user made it
   for (const [nid, p] of pairs) if (p.sid === sid) { pairs.delete(nid); browser.notifications.clear(nid); }
   const s = sessions.get(sid);
   if (!s) return;
@@ -594,7 +599,7 @@ browser.webNavigation.onCommitted.addListener(({ tabId, frameId, url }) => {
 browser.webNavigation.onCompleted.addListener(({ tabId, frameId, url }) => {
   if (frameId !== 0 || !sessionOfTab(tabId)[1] || !isWeb(url) || CifPolicy.check(url, denyList)) return;
   showIndicator(tabId);
-  if (!acting.has(tabId) && !navigating.has(tabId)) lateAttention(tabId);
+  if (!acting.has(tabId) && !navigating.has(tabId) && !sessionOfTab(tabId)[1].shared.has(tabId)) lateAttention(tabId); // the user's own tab: their navigation, not Claude's
 });
 
 // A page that needs the user can load after the action that caused it returned (a redirect from a timer, a
@@ -641,18 +646,19 @@ browser.runtime.onMessage.addListener((msg, sender) => {
     return;
   }
   // The toolbar popup: only that extension page (never a tab or a content script) may pause or stop.
-  if (msg?.type === 'popup' && !sender.tab && sender.url === POPUP_URL) return popupCommand(msg.cmd, msg.tab);
+  if (msg?.type === 'popup' && !sender.tab && sender.url === POPUP_URL) return popupCommand(msg.cmd, msg.tab, msg.askId);
 });
 
 const hostOf = (url) => { try { return new URL(url).hostname; } catch { return ''; } };
 
-// `tab` is the { id, url } the popup showed for "share": shareable() checks it is still that page.
-async function popupCommand(cmd, tab) {
+// `tab` is the { id, url } the popup showed for "share" and `askId` the request it answers: share.js and shareable()
+// check that both are still what the user saw.
+async function popupCommand(cmd, tab, askId) {
   if (cmd === 'pause' && !hold) setHold('paused');
   else if (cmd === 'resume') setHold(null);
   else if (cmd === 'stop') stopAll();
-  else if (cmd === 'share' && Number.isInteger(tab?.id) && typeof tab.url === 'string') await share.answer({ id: tab.id, url: tab.url }, true);
-  else if (cmd === 'decline') await share.answer(null, false);
+  else if (cmd === 'share' && Number.isInteger(tab?.id) && typeof tab.url === 'string') await share.answer(askId, { id: tab.id, url: tab.url }, true);
+  else if (cmd === 'decline') await share.answer(askId, null, false);
   updateBadge();
   const list = [];
   for (const [sid, s] of sessions) {
@@ -661,9 +667,10 @@ async function popupCommand(cmd, tab) {
       tabs: tabs.map((t) => ({ title: titleOf(t), host: hostOf(t.url), shared: s.shared.has(t.id) })) });
   }
   let ask = null;
-  if (share.state().ask) {
+  const asking = share.state().ask;
+  if (asking) {
     const [t] = await browser.tabs.query({ active: true, lastFocusedWindow: true });
-    ask = { hint: share.state().ask.hint ?? '',
+    ask = { id: asking.id, hint: asking.hint ?? '', project: CifLabels.groupTitle(sessions.get(asking.sid)?.project),
       tab: t && { id: t.id, url: t.url, title: titleOf(t), host: hostOf(t.url), verdict: await shareable(t) } };
   }
   return { hold, connected: port != null, sessions: list, audit: audit.slice(-40).reverse(), ask };
@@ -1543,11 +1550,9 @@ const TOOLS = {
     if (batched) throw new Error('request_user_tab cannot run inside browser_batch.');
     if (hint != null && typeof hint !== 'string') throw new Error('hint must be a string.');
     // The hint is the model's text, shown to the user in the answer UI: one short line of plain characters.
-    askKey = ctx.key;
-    let r;
-    try { r = await share.request(ctx.sid, hint?.replace(/\p{C}/gu, ' ').replace(/\s+/g, ' ').trim().slice(0, 40) || undefined); }
-    finally { if (askKey === ctx.key) askKey = null; }
-    try { ensureLive(ctx); } catch (e) { if (r.tab) unshare(ctx.s, r.tab.id); throw e; }
+    const r = await share.request(ctx.sid, hint?.replace(/\p{C}/gu, ' ').replace(/\s+/g, ' ').trim().slice(0, 40) || undefined, ctx.key);
+    if (r.tab) ctx.granted = r.tab.id; // runOne ends the share again when this call fails from here on
+    ensureLive(ctx);
     if (!r.tab) return { text: r.text, context: 'none' };
     ctx.tabId = r.tab.id;
     ctx.url = r.tab.url;
@@ -1611,8 +1616,9 @@ const TOOLS = {
     ctx.url = tab.url;
     const blocked = load.blocked || deniedWeb(tab.url);
     if (blocked) {
-      // A redirect (or history entry) landed on a denied site: leave it right away.
-      await browser.tabs.update(tabId, { url: 'about:blank' }).catch(() => {});
+      // A redirect (or history entry) landed on a denied site: leave it right away. The user's own shared tab stays where it is.
+      if (ctx.s.shared.has(tabId)) unshare(ctx.s, tabId);
+      else await browser.tabs.update(tabId, { url: 'about:blank' }).catch(() => {});
       throw new Error(`Blocked: the page went to a blocked site. ${blocked}`);
     }
     const verb = url === 'back' ? 'Navigated back to' : url === 'forward' ? 'Navigated forward to' : 'Navigated to';
@@ -2016,6 +2022,7 @@ async function runOne(ctx, name, input, opts) {
     return result;
   } catch (e) {
     outcome = /^Blocked:/.test(e.message) ? 'blocked' : 'error';
+    if (ctx.granted != null && ctx.s.shared.has(ctx.granted)) unshare(ctx.s, ctx.granted); // the model never learned of the share
     throw e;
   } finally {
     if (on != null) { if (acting.get(on) > 1) acting.set(on, acting.get(on) - 1); else acting.delete(on); }
@@ -2030,11 +2037,13 @@ async function runTool(ctx, name, input, host = {}) {
   if (hold) throw new Error(HOLD_ERRORS[hold]);
   ctx.s = session(sid);
   ctx.s.project ??= CifLabels.projectName(host.project);
-  ctx.s.busy = (ctx.s.busy ?? 0) + 1;
+  // Waiting for the user is not work on a page: request_user_tab must not make the session's pages count as busy.
+  const works = name !== 'request_user_tab';
+  if (works) ctx.s.busy = (ctx.s.busy ?? 0) + 1;
   let r;
   try { r = await runOne(ctx, name, input, { host }); }
   finally {
-    ctx.s.busy--;
+    if (works) ctx.s.busy--;
     ctx.s.lastEnd = Date.now();
     // Files of a call that failed (or of batch items after a failing one) are never taken: drop them.
     dropStash(sid, [host.files, ...Object.values(host.items ?? {}).map((i) => i?.files)]);

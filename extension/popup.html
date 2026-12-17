@@ -30,6 +30,8 @@
   #ask strong { display: block; font-size: 14px; }
   #ask p { margin: 6px 0 0; overflow-wrap: anywhere; }
   #ask .muted { color: var(--muted); }
+  #ask .host { font-size: 15px; font-weight: 600; }
+  #ask [hidden] { display: none; }
   #ask .row { margin-bottom: 0; }
 </style>
 <header id="head" data-state="offline">
@@ -38,7 +40,9 @@
 </header>
 <section id="ask" role="alertdialog" aria-labelledby="ask-title" hidden>
   <strong id="ask-title">Let Claude use this tab?</strong>
-  <p id="ask-tab"></p>
+  <p id="ask-project" class="muted"></p>
+  <p id="ask-host" class="host"></p>
+  <p id="ask-page" class="muted"></p>
   <p id="ask-hint" class="muted"></p>
   <div class="row">
     <button id="decline" class="quiet" type="button">Not now</button>

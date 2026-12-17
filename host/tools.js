@@ -96,7 +96,6 @@ export const TOOLS = [
   {
     name: 'get_page_text',
     description: "Extract raw text content from the page, prioritizing article content. Ideal for reading articles, blog posts, or other text-heavy pages. Returns plain text without HTML formatting. If you don't have a valid tab ID, use tabs_context_mcp first to get available tabs. Output is limited to 50000 characters by default; if it exceeds the limit it is truncated with a note giving the full size.",
-    annotations: { title: 'Get page text', readOnlyHint: true },
     _meta: MAX_RESULT_500K,
     inputSchema: {
       type: 'object',
@@ -124,7 +123,6 @@ export const TOOLS = [
   {
     name: 'read_page',
     description: "Get an accessibility tree representation of elements on the page. By default returns all elements including non-visible ones. Output is limited to 50000 characters by default. If the output exceeds this limit it is truncated at a line boundary, with a note giving the full size — pass a larger max_chars, or use depth/ref_id to focus on part of the page. Optionally filter for only interactive elements. If you don't have a valid tab ID, use tabs_context_mcp first to get available tabs.",
-    annotations: { title: 'Read page', readOnlyHint: true },
     _meta: MAX_RESULT_500K,
     inputSchema: {
       type: 'object',
@@ -143,7 +141,6 @@ export const TOOLS = [
   {
     name: 'find',
     description: "Find elements on the page using natural language. Can search for elements by their purpose (e.g., \"search bar\", \"login button\") or by text content (e.g., \"organic mango product\"). Returns up to 20 matching elements with references that can be used with other tools. If more than 20 matches exist, you'll be notified to use a more specific query. If you don't have a valid tab ID, use tabs_context_mcp first to get available tabs.",
-    annotations: { title: 'Find elements', readOnlyHint: true },
     inputSchema: {
       type: 'object',
       properties: {
@@ -241,7 +238,6 @@ export const TOOLS = [
   {
     name: 'list_downloads',
     description: 'List the most recent downloads of this Firefox profile that were started from tabs of this session (files the page downloaded after your clicks, and exported recordings), with file path, size, state and source URL. Use it to confirm that a download finished and to find the saved file.',
-    annotations: { title: 'List downloads', readOnlyHint: true },
     inputSchema: {
       type: 'object',
       properties: {
@@ -281,7 +277,6 @@ export const TOOLS = [
   {
     name: 'list_connected_browsers',
     description: 'List all Firefox browsers (profiles with the Claude for Firefox extension) currently connected on this computer. Returns each browser\'s deviceId, display name, OS platform, isLocal, onThisComputer, and inUse on the browser this session\'s actions go to when that is settled. When the user needs to choose a browser, use this to present the choices before select_browser. You do not need to call this before using the browser: when one browser is connected, or one was already chosen for this session, browser tools just work. Only if a browser tool reports that several browsers are connected and none is selected, or the user asks to change browsers, ask with the AskUserQuestion tool: one option per connected browser (display name as the label, deviceId in parentheses), plus a final option labeled exactly: "Open a confirmation screen in every connected Firefox and let me select the right one there." Then call select_browser with the chosen deviceId, or switch_browser for the final option. Never pick one yourself.',
-    annotations: { title: 'List connected browsers', readOnlyHint: true },
     inputSchema: { type: 'object', properties: {}, required: [] },
   },
   {

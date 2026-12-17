@@ -47,6 +47,17 @@ test('javascript_tool: a password the script made the page fill in withholds the
   same(await ctx.__cifAgent.run('evaluate', ['load a login frame'], [], 0), { error: REFUSED });
 });
 
+test('javascript_tool: deeply nested shadow roots and object/embed documents are searched', async () => {
+  let deep = root([pw('x')]);
+  for (let i = 0; i < 12; i++) deep = root([], [host(deep)]);
+  same(await evaluate(deep), { error: REFUSED });
+  same(await evaluate(root([], [{ tagName: 'OBJECT', contentDocument: root([pw('x')]) }])), { error: REFUSED });
+  same(await evaluate(root([], [{ tagName: 'EMBED', contentDocument: null }])), { value: '2' });
+  let frames = root([pw('x')]);
+  for (let i = 0; i < 8; i++) frames = root([], [frame(frames)]); // nested documents are cut off at some depth
+  same(await evaluate(frames), { value: '2' });
+});
+
 test('javascript_tool: shadow roots and same-origin frames count, cross-origin frames cannot be read', async () => {
   same(await evaluate(root([], [host(root([pw('x')]))])), { error: REFUSED });
   same(await evaluate(root([], [frame(root([pw('x')]))])), { error: REFUSED });
