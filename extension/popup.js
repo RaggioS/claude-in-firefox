@@ -4,12 +4,38 @@ const $ = (id) => document.getElementById(id);
 const el = (tag, cls, text) => Object.assign(document.createElement(tag), cls ? { className: cls } : {}, text != null ? { textContent: text } : {});
 const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
 
-async function send(cmd) {
-  render(await browser.runtime.sendMessage({ type: 'popup', cmd }));
+async function send(cmd, tab) {
+  render(await browser.runtime.sendMessage({ type: 'popup', cmd, tab }));
 }
 
+// Claude asked for one of the user's tabs (request_user_tab): the tab in front is the one to share. Only this
+// page can answer, with a click on a button of its own. The popup can open by itself, over what the user is doing:
+// "Share tab" waits a moment after the question appears or the tab changes, so a stray click never shares a tab.
+let target = null;
+let shown = null; // the question on screen: the tab it is about
+let armed = null; // the question whose button may be used
+function renderAsk(ask) {
+  $('ask').hidden = !ask;
+  target = ask?.tab ?? null;
+  const key = ask && `${target?.id} ${target?.url}`;
+  if (key !== shown) {
+    shown = key;
+    armed = null;
+    if (key) setTimeout(() => { if (shown === key) { armed = key; $('share').disabled = !canShare(target); } }, 800);
+  }
+  if (!ask) return;
+  const { tab, hint } = ask;
+  $('ask-tab').textContent = !tab ? 'There is no tab to share.' : tab.verdict === 'refused' ? 'This tab can’t be shared with Claude. Try another tab.'
+    : `${tab.title} — ${tab.host}${tab.verdict === 'blocked' ? ' (a site Claude can’t use)' : ''}`;
+  $('ask-hint').textContent = hint ? `Claude is looking for: “${hint}”` : '';
+  $('ask-hint').hidden = !hint;
+  $('share').disabled = armed !== key || !canShare(tab);
+}
+const canShare = (tab) => tab?.verdict === 'ok' || tab?.verdict === 'blocked';
+
 // Pause and Stop hold every session, also later ones, until Resume.
-function render({ hold, sessions, audit, connected }) {
+function render({ hold, sessions, audit, connected, ask }) {
+  renderAsk(ask);
   const active = sessions.length > 0;
   const state = hold === 'stopped' ? 'stopped' : hold === 'paused' ? 'paused' : !connected ? 'offline' : active ? 'working' : 'idle';
   const [title, detail] = {
@@ -28,7 +54,7 @@ function render({ hold, sessions, audit, connected }) {
   $('sessions').replaceChildren(...(active ? sessions.map((s) => {
     const box = el('div', 'session');
     box.append(el('div', '', `${hold === 'paused' ? '⏸ ' : ''}${s.recording ? `● recording ${s.recording} · ` : ''}${plural(s.tabs.length, 'tab')}`));
-    for (const t of s.tabs) box.append(el('small', '', `${t.title} — ${t.host}`));
+    for (const t of s.tabs) box.append(el('small', '', `${t.title} — ${t.host}${t.shared ? ' (shared by you)' : ''}`));
     return box;
   }) : [el('div', 'empty', 'No active session.')]));
   $('audit').replaceChildren(...(audit.length ? audit.map((a) => {
@@ -42,5 +68,7 @@ function render({ hold, sessions, audit, connected }) {
 
 $('pause').addEventListener('click', () => send($('pause').textContent === 'Pause' ? 'pause' : 'resume'));
 $('stop').addEventListener('click', () => send('stop'));
+$('share').addEventListener('click', () => target && send('share', { id: target.id, url: target.url }));
+$('decline').addEventListener('click', () => send('decline'));
 send('state');
 setInterval(() => send('state'), 1500);

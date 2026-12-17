@@ -24,6 +24,8 @@ setInterval(() => { new Image().src = '/api/probe?d=' + encodeURIComponent(JSON.
 <label><input type="checkbox" id="plain"> Plain box</label>
 <input id="pw" type="password" aria-label="Secret field">
 <p>${'Long line of text. '.repeat(400)}</p></main>`)],
+  // A password already typed into the page (a password manager would have filled it): javascript_tool refuses here.
+  '/password-filled': [{}, page('Password filled fixture', '<main><h1>Login</h1><form><input type="password" aria-label="Password" value="hunter2"></form><p>Visible text</p></main>')],
   '/tiny': [{}, page('Tiny fixture', '<p>too short</p>')], // under 10 characters of text
   '/unsaved': [{}, page('Unsaved fixture', `<h1>Unsaved changes page</h1><script>addEventListener('beforeunload', (e) => { e.preventDefault(); e.returnValue = ''; });</script>`)],
   '/csp': [{ 'Content-Security-Policy': "script-src 'self'; style-src 'self'" }, page('CSP fixture', '<h1 id="t">Strict CSP</h1>')],

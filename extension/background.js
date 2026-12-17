@@ -29,8 +29,62 @@ let backoff = 500;
 let profile = null;
 let denyList = [];
 // sid -> { tabs: Set<number>, groupId, windowId, lastActive, frame: Map<tabId, scale>, hadTabs, shots: Map,
-//          seen: Set<tabId> the user looked at, opened: Map<tabId, time> tabs a session page opened }
+//          seen: Set<tabId> the user looked at, opened: Map<tabId, time> tabs a session page opened,
+//          shared: Set<tabId> tabs the user shared (request_user_tab), ended: Set<tabId> shares that ended }
 const sessions = new Map();
+const sharedBy = new Map(); // tabId -> sid of the session the user shared it with
+let askKey = null; // ctx.key of the request_user_tab call that is waiting for the user
+
+// request_user_tab: the user shares a tab of their own, and only the extension's UI answers (toolbar popup or
+// menu, see popupCommand and shareMenu): nothing a page, the host or the model sends can.
+const share = CifShare.create({
+  eligible: shareable,
+  grant: grantShare,
+  solo: () => sessions.size === 1,
+  changed() { updateBadge(); if (!share.state().ask) browser.notifications.clear('cif-ask'); },
+  asked() {
+    browser.browserAction.openPopup().catch(() => browser.notifications.create('cif-ask', {
+      type: 'basic', iconUrl: 'icons/icon.svg', title: 'Claude for Firefox',
+      message: 'Claude asks to use one of your tabs. Click here to answer.',
+    }).catch(() => {}));
+  },
+});
+
+// What the user saw is what gets shared: the tab must still be there, on the same page, and a web page.
+async function shareable({ id, url }) {
+  const tab = await browser.tabs.get(id).catch(() => null);
+  if (hold || !tab || tab.url !== url || !/^https?:/i.test(url) || isClaudeTab(id) || sharedBy.has(id)) return 'refused';
+  return CifPolicy.check(url, denyList) ? 'blocked' : 'ok';
+}
+
+function grantShare(sid, { id, url }) {
+  const s = sessions.get(sid);
+  if (!s || hold) throw new Error('The session ended.');
+  s.shared.add(id);
+  s.ended.delete(id);
+  s.seen.add(id); // the user chose it and is looking at it
+  s.lastActive = Date.now();
+  sharedBy.set(id, sid);
+  topHost.set(id, new URL(url).host);
+  showIndicator(id);
+  updateBadge();
+}
+
+const notify = (message) => browser.notifications.create('cif-note', { type: 'basic', iconUrl: 'icons/icon.svg', title: 'Claude for Firefox', message }).catch(() => {});
+
+browser.menus.create({ id: 'cif-share', title: 'Let Claude use this tab', contexts: ['browser_action'] });
+browser.menus.create({ id: 'cif-stop-share', title: 'Stop sharing this tab', contexts: ['browser_action'] });
+browser.menus.onClicked.addListener(async ({ menuItemId }, tab) => {
+  if (!tab) return;
+  if (menuItemId === 'cif-stop-share') {
+    const [, s] = sessionOfTab(tab.id);
+    if (s?.shared.has(tab.id)) unshare(s, tab.id); else share.release(tab.id);
+    return;
+  }
+  const r = await share.offer({ id: tab.id, url: tab.url });
+  if (r === 'refused') notify('This tab can’t be shared with Claude. Try another tab.');
+  else if (r === 'held') notify('Ready to share. Ask Claude to use this tab.');
+});
 // The user's hold on Claude: 'paused' (toolbar Pause) or 'stopped' (Stop in a page or the toolbar). It covers
 // every session, also ones that connect later, and only the user lifts it (toolbar Resume). Kept across
 // restarts, so neither a reconnect nor any tool call can get around it.
@@ -41,6 +95,7 @@ const HOLD_ERRORS = {
 };
 function setHold(value) {
   hold = value;
+  if (value) { share.reset(); for (const s of sessions.values()) for (const id of [...s.shared]) unshare(s, id); } // a hold ends every share
   browser.storage.local.set({ hold }).catch(() => {});
   updateBadge();
 }
@@ -118,26 +173,34 @@ function onHostMessage(msg) {
 const timeoutError = (name) => new Error(`The "${name}" tool did not respond in time. The page may also be loading or unresponsive, or Firefox may be waiting for the user (an alert, confirm or prompt dialog). Try a lighter operation (e.g., "get_page_text" instead of a screenshot) once. If that also gets no response, ask the user to check that Firefox is open and that nothing in it is waiting for them.`);
 
 async function handleRequest({ sid, id, method, params }) {
-  if (method === 'cancel') { cancelled.set(`${sid}:${params?.id}`, Date.now()); return; }
+  if (method === 'cancel') {
+    cancelled.set(`${sid}:${params?.id}`, Date.now());
+    if (askKey === `${sid}:${params?.id}`) share.cancel(sid); // the host gave up on request_user_tab
+    return;
+  }
   if (method === 'stash') { port?.postMessage({ type: 'response', sid, id, ...stashChunk(sid, params) }); return; }
   if (method === 'pair') { pairRequest(sid, id); return; }
   const ctx = { sid, key: `${sid}:${id}`, s: null, tabId: null, url: '' };
   const name = params?.name;
   const items = name === 'browser_batch' && Array.isArray(params.input?.actions) ? params.input.actions.length : 1;
-  // An export encodes up to 600 frames: it gets its own, longer deadline (the MCP side waits 120 s).
-  const deadline = Date.now() + (name === 'gif_creator' ? 110000 : TOOL_TIMEOUT_MS * Math.min(Math.max(items, 1), 15));
+  // An export encodes up to 600 frames, and request_user_tab waits 110 s for the user: they get their own, longer
+  // deadlines (the MCP side waits 120 s).
+  const deadline = Date.now() + ({ gif_creator: 110000, request_user_tab: 115000 }[name] ?? TOOL_TIMEOUT_MS * Math.min(Math.max(items, 1), 15));
   let result, error;
   try {
     if (method !== 'tool') throw new Error(`Unknown method ${method}`);
     // The race settles the queue slot at the deadline even if the page hangs (alert), so later calls
     // still run; the hung call is marked cancelled and ensureLive stops its remaining side effects.
-    result = await serial(sid, () => {
+    // request_user_tab only waits for the user and never touches the group or a window: it must not hold the
+    // queue, or the session's other calls (sub-agents) would time out behind it.
+    const run = () => {
       if (Date.now() >= deadline) { cancelled.set(ctx.key, Date.now()); throw timeoutError(name); }
       return Promise.race([
         runTool(ctx, name, params.input ?? {}, params.host ?? {}),
         sleep(deadline - Date.now()).then(() => { cancelled.set(ctx.key, Date.now()); throw timeoutError(name); }),
       ]);
-    });
+    };
+    result = await (name === 'request_user_tab' ? run() : serial(sid, run));
   } catch (e) {
     error = e.message || String(e);
   }
@@ -209,6 +272,11 @@ browser.notifications.onClicked.addListener((nid) => {
       .then((t) => browser.windows.update(t.windowId, { focused: true })).catch(() => {});
     return;
   }
+  if (nid === 'cif-ask') {
+    browser.notifications.clear(nid);
+    browser.windows.getLastFocused().then((w) => browser.windows.update(w.id, { focused: true })).then(() => browser.browserAction.openPopup()).catch(() => {});
+    return;
+  }
   const p = pairs.get(nid);
   if (!p) return;
   pairs.delete(nid);
@@ -238,7 +306,7 @@ function ensureLive(ctx) {
 function session(sid) {
   let s = sessions.get(sid);
   if (!s) {
-    s = { tabs: new Set(), groupId: null, windowId: null, lastActive: Date.now(), frame: new Map(), hadTabs: false, shots: new Map(), seen: new Set(), opened: new Map() };
+    s = { tabs: new Set(), groupId: null, windowId: null, lastActive: Date.now(), frame: new Map(), hadTabs: false, shots: new Map(), seen: new Set(), opened: new Map(), shared: new Set(), ended: new Set() };
     sessions.set(sid, s);
     syncNetwork();
   }
@@ -253,12 +321,14 @@ function session(sid) {
 // all tabs: the user can see where Claude was.
 function endSession(sid, { close = false } = {}) {
   stash.delete(sid);
+  share.cancel(sid);
   for (const [nid, p] of pairs) if (p.sid === sid) { pairs.delete(nid); browser.notifications.clear(nid); }
   const s = sessions.get(sid);
   if (!s) return;
   sessions.delete(sid);
   recStop(s);
   s.rec = null;
+  for (const tabId of [...s.shared]) unshare(s, tabId); // the user's own tabs stay open, as they were
   for (const tabId of s.tabs) {
     if (close && !s.seen.has(tabId) && !attentionUrl.has(tabId)) browser.tabs.remove(tabId).catch(() => releaseTab(tabId));
     else releaseTab(tabId);
@@ -269,6 +339,12 @@ function endSession(sid, { close = false } = {}) {
 
 // A tab leaves Claude: no indicator, cursor, page hooks or logs stay, and it is an ordinary tab again.
 function releaseTab(tabId) {
+  cleanTab(tabId);
+  browser.tabs.ungroup([tabId]).catch(() => {});
+}
+
+// What Claude put into a tab, taken out again (a tab the user shared never leaves its own tab group).
+function cleanTab(tabId) {
   removeIndicator(tabId);
   dropEarlyHooks(tabId);
   network.delete(tabId);
@@ -277,7 +353,16 @@ function releaseTab(tabId) {
     target: { tabId, allFrames: true },
     func: () => { globalThis.__cifCursor?.remove(); globalThis.__cifHooks?.uninstall(); },
   }).catch(() => {});
-  browser.tabs.ungroup([tabId]).catch(() => {});
+}
+
+// The user's tab is theirs alone again, without anything of Claude in it.
+function unshare(s, tabId) {
+  s.shared.delete(tabId);
+  s.ended.add(tabId);
+  sharedBy.delete(tabId);
+  share.release(tabId);
+  cleanTab(tabId);
+  updateBadge();
 }
 
 function stopAll() {
@@ -285,16 +370,21 @@ function stopAll() {
   for (const sid of [...sessions.keys()]) endSession(sid);
 }
 
+// The session a tab works for: its own tab or a tab the user shared with it.
 function sessionOfTab(tabId) {
-  for (const [sid, s] of sessions) if (s.tabs.has(tabId)) return [sid, s];
+  for (const [sid, s] of sessions) if (s.tabs.has(tabId) || s.shared.has(tabId)) return [sid, s];
   return [];
 }
 
+// Claude's own tab (in its group), not a tab of the user's that was shared.
+const isClaudeTab = (tabId) => [...sessions.values()].some((s) => s.tabs.has(tabId));
+
 function updateBadge() {
   const n = sessions.size;
-  browser.browserAction.setBadgeText({ text: hold === 'paused' ? '⏸' : hold === 'stopped' ? '■' : n ? String(n) : '' });
+  const asking = share.state().ask != null;
+  browser.browserAction.setBadgeText({ text: hold === 'paused' ? '⏸' : hold === 'stopped' ? '■' : asking ? '?' : n ? String(n) : '' });
   browser.browserAction.setBadgeBackgroundColor({ color: '#d97757' });
-  browser.browserAction.setTitle({ title: n ? `Claude for Firefox — ${n} active session${n > 1 ? 's' : ''}` : 'Claude for Firefox — idle' });
+  browser.browserAction.setTitle({ title: asking ? 'Claude for Firefox — Claude asks to use a tab' : n ? `Claude for Firefox — ${n} active session${n > 1 ? 's' : ''}` : 'Claude for Firefox — idle' });
 }
 
 setInterval(() => {
@@ -304,6 +394,7 @@ setInterval(() => {
     // stay until Claude Code ends the session (or Stop): Claude may come back to them.
     if (now - s.lastActive > IDLE_MS) {
       for (const id of [...s.tabs]) if (s.seen.has(id)) { s.tabs.delete(id); releaseTab(id); }
+      for (const id of [...s.shared]) unshare(s, id);
       if (!s.tabs.size) endSession(sid);
       syncNetwork();
     }
@@ -314,7 +405,14 @@ setInterval(() => {
 }, 60000);
 
 browser.tabs.onRemoved.addListener((tabId) => {
-  for (const s of sessions.values()) { s.tabs.delete(tabId); s.frame.delete(tabId); s.opened.delete(tabId); }
+  for (const s of sessions.values()) {
+    s.tabs.delete(tabId);
+    s.frame.delete(tabId);
+    s.opened.delete(tabId);
+    if (s.shared.delete(tabId)) s.ended.add(tabId);
+  }
+  sharedBy.delete(tabId);
+  share.release(tabId);
   network.delete(tabId);
   topHost.delete(tabId);
   consoleTabs.delete(tabId);
@@ -336,7 +434,7 @@ const justOpened = (s, tabId) => Date.now() - (s.opened.get(tabId) ?? 0) < 500;
 
 // Gives the user their tab back, unless they moved on in the meantime.
 async function keepUserTab(s, tabId, previousTabId) {
-  if (previousTabId != null && !sessionOfTab(previousTabId)[1]) {
+  if (previousTabId != null && !isClaudeTab(previousTabId)) {
     if ((await browser.tabs.get(tabId).catch(() => null))?.active) browser.tabs.update(previousTabId, { active: true }).catch(() => {});
   } else if (s.seen.has(previousTabId)) s.seen.add(tabId); // the user was watching Claude's tab
 }
@@ -407,11 +505,19 @@ browser.webNavigation.onCommitted.addListener(({ tabId, frameId, url }) => {
   if (!sessionOfTab(tabId)[1]) return;
   commitSeq.set(tabId, (commitSeq.get(tabId) ?? 0) + 1);
   if (frameId === 0) { dropEarlyHooks(tabId); acted.delete(tabId); }
-  if (frameId === 0 && deniedWeb(url)) { browser.tabs.update(tabId, { url: 'about:blank' }).catch(() => {}); return; }
+  if (frameId === 0 && deniedWeb(url)) {
+    // The user's own shared tab is never sent to about:blank: Claude just loses it.
+    const [, s] = sessionOfTab(tabId);
+    if (s.shared.has(tabId)) unshare(s, tabId); else browser.tabs.update(tabId, { url: 'about:blank' }).catch(() => {});
+    return;
+  }
   if (frameId !== 0) return;
   let host = '';
   try { host = new URL(url).host; } catch {}
   if (topHost.get(tabId) !== host) network.set(tabId, (network.get(tabId) ?? []).filter((e) => e.t >= (navStart.get(tabId) ?? Infinity)));
+  // The user moved their shared tab to another site themselves: that is not what they shared.
+  const [, owner] = sessionOfTab(tabId);
+  if (owner.shared.has(tabId) && topHost.get(tabId) !== host && !acting.has(tabId) && !navigating.has(tabId)) { unshare(owner, tabId); return; }
   topHost.set(tabId, host);
   if (/^https?:/i.test(url) && !CifPolicy.check(url, denyList)) injectHooks(tabId, 0, { console: consoleTabs.has(tabId), answer: answerLoads(tabId) });
 });
@@ -468,7 +574,7 @@ const dropOnEnd = (d) => { if (d.tabId >= 0) dropEarlyHooks(d.tabId); };
 // tabs they arrive as plain text instead, which Firefox shows raw like Chrome does.
 const JSON_TYPE = /^\s*(application|text)\/([\w.-]+\+)?(x-)?json\s*(;|$)/i;
 function onTopHeaders(d) {
-  if (d.tabId < 0 || !sessionOfTab(d.tabId)[1]) return {};
+  if (d.tabId < 0 || !sessionOfTab(d.tabId)[1] || sharedBy.has(d.tabId)) return {}; // the user's own tab keeps Firefox's JSON viewer
   const h = d.responseHeaders?.find((x) => x.name.toLowerCase() === 'content-type');
   if (!h || !JSON_TYPE.test(h.value ?? '')) return {};
   // JSON is UTF-8 by definition (RFC 8259); as bare text/plain Firefox would decode it with its legacy fallback.
@@ -510,8 +616,8 @@ browser.downloads.onCreated.addListener(async (d) => {
   if (!sessions.size || ownDownloads.has(d.id)) return;
   const origin = (u) => { try { const o = new URL(u).origin; return o === 'null' ? null : o; } catch { return null; } };
   for (const [sid, s] of sessions) {
-    for (const t of await liveTabs(s)) {
-      if (Date.now() - (actAt.get(t.id) ?? 0) > 15000) continue;
+    for (const t of await allTabs(s)) {
+      if (Date.now() - (actAt.get(t.id) ?? 0) > 15000 || (s.shared.has(t.id) && !acting.has(t.id))) continue; // a shared tab: the user's own downloads there are theirs
       const made = /^(blob|data):/i.test(d.url) && (origin(d.url) === origin(t.url) || /^data:/i.test(d.url));
       const requested = (network.get(t.id) ?? []).some((e) => e.url === redactUrl(d.url) || (d.finalUrl && e.url === redactUrl(d.finalUrl)));
       if (!made && !requested) continue;
@@ -535,21 +641,32 @@ browser.runtime.onMessage.addListener((msg, sender) => {
     return;
   }
   // The toolbar popup: only that extension page (never a tab or a content script) may pause or stop.
-  if (msg?.type === 'popup' && !sender.tab && sender.url === POPUP_URL) return popupCommand(msg.cmd);
+  if (msg?.type === 'popup' && !sender.tab && sender.url === POPUP_URL) return popupCommand(msg.cmd, msg.tab);
 });
 
-async function popupCommand(cmd) {
+const hostOf = (url) => { try { return new URL(url).hostname; } catch { return ''; } };
+
+// `tab` is the { id, url } the popup showed for "share": shareable() checks it is still that page.
+async function popupCommand(cmd, tab) {
   if (cmd === 'pause' && !hold) setHold('paused');
   else if (cmd === 'resume') setHold(null);
   else if (cmd === 'stop') stopAll();
+  else if (cmd === 'share' && Number.isInteger(tab?.id) && typeof tab.url === 'string') await share.answer({ id: tab.id, url: tab.url }, true);
+  else if (cmd === 'decline') await share.answer(null, false);
   updateBadge();
   const list = [];
   for (const [sid, s] of sessions) {
-    const tabs = await liveTabs(s);
+    const tabs = await allTabs(s);
     list.push({ id: sid.slice(0, 8), recording: s.rec?.recording ? s.rec.format : null,
-      tabs: tabs.map((t) => ({ title: titleOf(t), host: (() => { try { return new URL(t.url).hostname; } catch { return ''; } })() })) });
+      tabs: tabs.map((t) => ({ title: titleOf(t), host: hostOf(t.url), shared: s.shared.has(t.id) })) });
   }
-  return { hold, connected: port != null, sessions: list, audit: audit.slice(-40).reverse() };
+  let ask = null;
+  if (share.state().ask) {
+    const [t] = await browser.tabs.query({ active: true, lastFocusedWindow: true });
+    ask = { hint: share.state().ask.hint ?? '',
+      tab: t && { id: t.id, url: t.url, title: titleOf(t), host: hostOf(t.url), verdict: await shareable(t) } };
+  }
+  return { hold, connected: port != null, sessions: list, audit: audit.slice(-40).reverse(), ask };
 }
 
 // Page hooks (content/page-hooks.js, isolated world); idempotent. `console` switches capture on, `answer`
@@ -671,7 +788,7 @@ async function expandGroup(groupId) {
 // The window the user works in: the last focused normal, non-private one.
 // A window that holds Claude's tabs only (resize_window, or no window was open) is not the user's.
 async function userWindow() {
-  const ok = (w) => w && w.type === 'normal' && !w.incognito && w.tabs.some((t) => !sessionOfTab(t.id)[1]);
+  const ok = (w) => w && w.type === 'normal' && !w.incognito && w.tabs.some((t) => !isClaudeTab(t.id));
   const last = await browser.windows.getLastFocused({ windowTypes: ['normal'], populate: true }).catch(() => null);
   if (ok(last)) return last;
   return (await browser.windows.getAll({ windowTypes: ['normal'], populate: true })).find(ok) ?? null;
@@ -715,30 +832,44 @@ async function liveTabs(s) {
   return tabs;
 }
 
+// The tabs the user shared with the session, those that still exist.
+async function liveShared(s) {
+  const tabs = [];
+  for (const id of [...s.shared]) {
+    const t = await browser.tabs.get(id).catch(() => null);
+    if (t) tabs.push(t); else unshare(s, id);
+  }
+  return tabs;
+}
+
+const allTabs = async (s) => [...await liveTabs(s), ...await liveShared(s)];
+
 function titleOf(t) {
   if (t.title && t.title !== t.url) return t.title;
   try { return new URL(t.url).hostname || t.title || ''; } catch { return t.title || ''; }
 }
 
 async function tabContext(s, executedOn) {
-  const tabs = await liveTabs(s);
+  const tabs = await allTabs(s);
   return '\n\nTab Context:\n' + (executedOn != null ? `- Executed on tabId: ${executedOn}\n` : '') + '- Available tabs:\n'
     + tabs.map((t) => `  • tabId ${t.id}: "${titleOf(t)}" ("${CifPrivacy.redactUrl(t.url)}")`).join('\n');
 }
 
+const tabEntries = async (s) => (await allTabs(s)).map((t) => ({ tabId: t.id, title: titleOf(t), url: CifPrivacy.redactUrl(t.url), ...(s.shared.has(t.id) && { shared: true }) }));
+
 async function contextJson(s) {
-  const tabs = await liveTabs(s);
-  return JSON.stringify({ availableTabs: tabs.map((t) => ({ tabId: t.id, title: titleOf(t), url: CifPrivacy.redactUrl(t.url) })), tabGroupId: s.groupId ?? -1 });
+  return JSON.stringify({ availableTabs: await tabEntries(s), tabGroupId: s.groupId ?? -1 });
 }
 
 // Resolves a session tab and records it on ctx (audit log + indicator use only resolved session tabs).
 async function requireTab(ctx, tabId) {
   const { s } = ctx;
-  if (typeof tabId !== 'number' || !s.tabs.has(tabId)) {
+  if (typeof tabId !== 'number' || !(s.tabs.has(tabId) || s.shared.has(tabId))) {
+    if (s.ended.has(tabId)) throw new Error(`Tab ${tabId} is no longer shared with you. Ask the user to share it again if you still need it.`);
     throw new Error(`Tab ${tabId} is not in Claude's tab group for this session. Tools can only target tabs inside the group. Call tabs_context_mcp to list valid tabs (or create the group with createIfEmpty: true), or tabs_create_mcp to add a tab.`);
   }
   const tab = await browser.tabs.get(tabId).catch(() => null);
-  if (!tab) { s.tabs.delete(tabId); throw new Error(`Tab ${tabId} no longer exists. Call tabs_context_mcp to list valid tabs.`); }
+  if (!tab) { s.tabs.delete(tabId); if (s.shared.has(tabId)) unshare(s, tabId); throw new Error(`Tab ${tabId} no longer exists. Call tabs_context_mcp to list valid tabs.`); }
   ctx.tabId = tabId;
   ctx.url = tab.url;
   if (ourGroups.has(tab.groupId)) expandGroup(tab.groupId);
@@ -1203,7 +1334,7 @@ async function attend(tab, kind) {
     type: 'basic', iconUrl: 'icons/icon.svg', title: 'Claude for Firefox',
     message: `${host} shows a ${kind}. If it needs you (credentials, CAPTCHA, payment), click here to open the tab and take over.`,
   }).catch(() => {});
-  return `\n\nNote: this page shows a ${kind}. If it needs the user's own credentials, a CAPTCHA or a payment, ask the user to complete this step in Firefox (the tab is in the orange Claude tab group, and the notification opens it), then continue.`;
+  return `\n\nNote: this page shows a ${kind}. If it needs the user's own credentials, a CAPTCHA or a payment, ask the user to complete this step in Firefox (${isClaudeTab(tab.id) ? 'the tab is in the orange Claude tab group, and the notification opens it' : 'the notification opens the tab'}), then continue.`;
 }
 
 function reportText(r, before, after) {
@@ -1368,7 +1499,7 @@ const headerLines = (title, hs) => (hs?.length ? `\n   ${title}:\n` + hs.map((h)
 const TOOLS = {
   async tabs_context_mcp(ctx, input) {
     if (input.createIfEmpty && !(await liveTabs(ctx.s)).length) await createTab(ctx);
-    if (!(await liveTabs(ctx.s)).length) return { text: 'No MCP tab group exists for this session. Use tabs_context_mcp with createIfEmpty: true to create one.', context: 'none' };
+    if (!(await allTabs(ctx.s)).length) return { text: 'No MCP tab group exists for this session. Use tabs_context_mcp with createIfEmpty: true to create one.', context: 'none' };
     return { text: await contextJson(ctx.s), context: 'plain', nudge: true };
   },
 
@@ -1395,11 +1526,35 @@ const TOOLS = {
     if (tabId == null) throw new Error('Missing required parameter tabId (integer)');
     await requireTab(ctx, tabId);
     ensureLive(ctx);
+    if (ctx.s.shared.has(tabId)) {
+      unshare(ctx.s, tabId);
+      ctx.tabId = null;
+      return { text: `Tab ${tabId} is the user's own tab, so it stays open. It is no longer shared, and you can no longer use it.`, context: 'plain' };
+    }
     await browser.tabs.remove(tabId);
     ctx.s.tabs.delete(tabId);
     ctx.tabId = null; // gone: no indicator to show
     const left = (await liveTabs(ctx.s)).length;
     return { text: `Closed tab ${tabId}. ${left ? `${left} tab(s) remain.` : 'Group is now empty (auto-removed).'}`, context: 'plain' };
+  },
+
+  // The user answers in the extension's own UI (popup or toolbar menu): see share.js.
+  async request_user_tab(ctx, { hint } = {}, { batched = false } = {}) {
+    if (batched) throw new Error('request_user_tab cannot run inside browser_batch.');
+    if (hint != null && typeof hint !== 'string') throw new Error('hint must be a string.');
+    // The hint is the model's text, shown to the user in the answer UI: one short line of plain characters.
+    askKey = ctx.key;
+    let r;
+    try { r = await share.request(ctx.sid, hint?.replace(/\p{C}/gu, ' ').replace(/\s+/g, ' ').trim().slice(0, 40) || undefined); }
+    finally { if (askKey === ctx.key) askKey = null; }
+    try { ensureLive(ctx); } catch (e) { if (r.tab) unshare(ctx.s, r.tab.id); throw e; }
+    if (!r.tab) return { text: r.text, context: 'none' };
+    ctx.tabId = r.tab.id;
+    ctx.url = r.tab.url;
+    return { content: [
+      textBlock(JSON.stringify({ sharedTabId: r.tab.id, availableTabs: await tabEntries(ctx.s) })),
+      textBlock("The user shared the tab named by sharedTabId. Don't close it or navigate away from it unless they ask."),
+    ] };
   },
 
   async navigate(ctx, { url, tabId, force }, { batched = false } = {}) {
@@ -1694,6 +1849,7 @@ const TOOLS = {
     const tab = await requireTab(ctx, tabId);
     const w = Math.round(Number(width)), h = Math.round(Number(height));
     if (!(w >= 200 && h >= 200 && w <= 10000 && h <= 10000)) throw new Error('width and height must be between 200 and 10000 pixels.');
+    if (ctx.s.shared.has(tabId)) throw new Error("This is the user's own tab, and resizing would resize their window. Use a new tab (tabs_create_mcp).");
     ensureLive(ctx);
     // The user's own window keeps its size: the tab first moves to a window of its own, behind theirs. New
     // tabs keep opening in the user's window.
@@ -1856,7 +2012,7 @@ async function runOne(ctx, name, input, opts) {
   try {
     const result = await handler(ctx, input, opts);
     ensureLive(ctx);
-    if (ctx.tabId != null && ctx.s.tabs.has(ctx.tabId)) showIndicator(ctx.tabId);
+    if (ctx.tabId != null && (ctx.s.tabs.has(ctx.tabId) || ctx.s.shared.has(ctx.tabId))) showIndicator(ctx.tabId);
     return result;
   } catch (e) {
     outcome = /^Blocked:/.test(e.message) ? 'blocked' : 'error';
