@@ -7,6 +7,7 @@ import crypto from 'node:crypto';
 import { BrowserClient, liveProfiles } from './client.js';
 import { readUploads, projectName } from './files.js';
 import { replCode } from './rewrite.js';
+import { jsonTextProblem } from './inputs.js';
 import { lineDecoder } from './framing.js';
 import { CIF_DIR, browserName } from './paths.js';
 import { ensureNativeManifest, firefoxRunning, launchFirefox, packagedXpi, newer } from './install.js';
@@ -24,7 +25,7 @@ const SCREENSHOT_TTL_MS = 24 * 3600 * 1000;
 // Always longer than the extension's own limit (40 s), so the extension's error text wins.
 function timeoutFor(name, input) {
   if (name === 'browser_batch') return 40000 * Math.min(Math.max(input.actions?.length ?? 1, 1), 15) + 10000;
-  if (name === 'gif_creator') return 120000;
+  if (name === 'gif_creator' || name === 'request_user_tab') return 120000; // the extension waits 110 s for the user
   return 50000;
 }
 
@@ -128,6 +129,8 @@ export function createServer(client = new BrowserClient()) {
 
   async function callTool(name, input = {}) {
     if (!TOOL_NAMES.has(name)) return fail(`Unknown tool: ${name}`);
+    const quoted = jsonTextProblem(name, input);
+    if (quoted) return fail(quoted);
     input = input && typeof input === 'object' ? input : {};
     if (['list_connected_browsers', 'select_browser', 'switch_browser'].includes(name)) {
       try { await ensureBrowser(); return await browsers(name, input); } catch (e) { return fail(e.message); }
