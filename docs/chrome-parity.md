@@ -2,9 +2,9 @@
 
 Exact result formats of Claude in Chrome, taken from real tool results (Claude Code transcripts, 2026-09/10) and,
 since 0.3.0, from the extension itself.
-**Target: Claude in Chrome extension 1.0.106, Claude Code 2.1.322, checked 2026-11-11.**
+**Target: Claude in Chrome extension 1.0.112, Claude Code 2.1.351, checked 2026-12-17.**
 claude-in-firefox must produce the same text so that switching browsers changes nothing for the model.
-Tool surface: 21 tools. `shortcuts_list` and `shortcuts_execute` were removed in 0.3.0, as Claude Code 2.1.319 and
+Tool surface: 22 tools (0.4.0 added `request_user_tab`). `shortcuts_list` and `shortcuts_execute` were removed in 0.3.0, as Claude Code 2.1.319 and
 Claude Desktop 4.16336.0 removed them from Chrome's tool surface (2026-11-06).
 `|` below separates content blocks of one result.
 
@@ -34,6 +34,8 @@ Tab context block, appended as its own text block after the main result:
 | tabs_create_mcp | `Created new tab. Tab ID: N` + tab context with `Executed on tabId: N`; with `url` (Firefox addition): `Created new tab. Tab ID: N\nNavigated to URL` |
 | tabs_create_mcp, group gone | error `This session's tab group no longer exists (tabs were closed). Call tabs_context_mcp with createIfEmpty: true to create a new one.` |
 | tabs_close_mcp | `Closed tab N. Group is now empty (auto-removed).` or `Closed tab N. K tab(s) remain.` + tab context |
+| tabs_close_mcp, a tab the user shared | `Tab N is the user's own tab, so it stays open. It is no longer shared, and you can no longer use it.` |
+| request_user_tab | success: two blocks, `{"sharedTabId":N,"availableTabs":[{"tabId":N,"title":"T","url":"U","shared":true}]}` and `The user shared the tab named by sharedTabId. Don't close it or navigate away from it unless they ask.`; no tab (Not now, timeout after 110 s, session ended, tab no longer shareable): `No tab was shared.`; the user chose a tab on a deny-listed site: `The user chose a tab on a site you can't use.`; another session is already asking: `No tab was shared. Another Claude session is already asking the user for a tab, so a tab they share now goes there. Tell the user, and don't retry.` |
 | navigate | `Navigated to URL`; `Navigated back to URL` / `Navigated forward to URL` |
 | navigate, page with unsaved changes | error `Navigation was blocked by a "Leave site?" dialog — the page at URL has unsaved changes. The page is still open and its own leave handlers have run. Either address the unsaved state first, or retry with force: true to discard it and navigate anyway.` (Chrome says `still open and unchanged`; Firefox has already run the page's `beforeunload` handlers, so the page may have changed.); with `force: true` the result ends ` (discarded a "Leave site?" dialog — the page had unsaved changes that are now lost)` |
 | navigate without tabId | as above, plus block: `\nTab context (from front-loaded tabs_context_mcp):\n{json}\nTabs in this group were opened for this task and are yours to clean up: close each with tabs_close_mcp once you no longer need it and before finishing, unless the user asked to see it or wants it kept open.` (Firefox appends: ` When this Claude Code session ends, Firefox closes the tabs the user never opened: to leave one for the user, tell them to open it.`) |
@@ -60,6 +62,7 @@ Tab context block, appended as its own text block after the main result:
 | form_input, no answer | error `Failed to execute form input: the page gave no answer. It may still be loading or navigating, or a dialog it opened may be waiting. ...`; page replaced: `Failed to execute form input: the page closed or navigated before the result came back, so the change may or may not have happened. Take a screenshot to check.` |
 | get_page_text | `Title: T\nURL: U\nSource element: <main>\n---\n<innerText>` (source = main content element, else `<body>`; `(the page's main content element had almost no text, so this is all of <body>. ...)` after the source when it fell back). `max_chars` (default 50000): `\n\n[output truncated at N of M characters. Pass a larger max_chars (default 50000) to see more, or use read_page with a ref_id to focus on a smaller section.]`. Less than 10 characters (after the fall back to `<body>`): error `No text content found. Page may contain only images, videos, or canvas-based content.` A `max_chars` that is not a positive number means the default 50000 (Chrome passes it on unchecked, so 0 or a negative number there returns no text). |
 | javascript_tool | raw value; strings unquoted, objects as 2-space JSON; empty string → empty text; at most 60000 characters (Chrome 50 KB; Claude Code keeps up to 60000), then `\n[OUTPUT TRUNCATED: Exceeded 60000 character limit]` |
+| javascript_tool, password in the page | error `Security check failed: a saved password may have been filled into this tab, so Claude's script did not run. Use a different tab, on a different site, or the person using this browser can finish here.` Chrome refuses when a password the browser filled sits in the page, and also withholds the result afterwards. Firefox has no such signal, so it refuses before running when any password field (type password, or an `autocomplete` of `current-password` or `new-password`) in the page, its open or closed shadow roots or its same-origin frames holds a value, typed or filled, and withholds the result (same error) when one holds a value after the script ran. |
 | javascript_tool, page replaced | error `Security check failed: the page changed while Claude was using it, so the script may already have run and the result was dropped. Re-read the tab state before retrying.` |
 | javascript_tool error | error `JavaScript execution error: TypeError: message\n    at <anonymous>:11:39` |
 | read_console_messages | `Found 2 console messages:\n\n[1] [14:40:34] [ERROR] (source:line:col)\nmessage\n\n[2] ...` |
@@ -72,10 +75,16 @@ Tab context block, appended as its own text block after the main result:
 
 ## Errors
 
+- JSON text where a number, array or object belongs (checked by the MCP server before the extension is asked): `The "navigate" tool did not run: "tabId" came in quotes, as a string of JSON text, and not as a number. Send it as a bare number, for example 123, then make the call again.` (`actions` and `browser_batch` item inputs likewise). Claude Code 2.1.351 uses the opening `... came in quotes, as a string of JSON text, and not as ...`; the closing advice is ours.
+- A tool of a shared tab after sharing ended: `Tab N is no longer shared with you. Ask the user to share it again if you still need it.`
 - Tab outside the group: `Tab N is not in Claude's tab group for this session. Tools can only target tabs inside the group. Call tabs_context_mcp to list valid tabs (or create the group with createIfEmpty: true), or tabs_create_mcp to add a tab.`
 - Internal page: `Can't interact with browser-internal or unparseable URLs. Navigate to a web page first.`
 - Group gone (tabs_create_mcp after all session tabs were closed): `This session's tab group no longer exists (tabs were closed). Call tabs_context_mcp with createIfEmpty: true to create a new one.`
 - Timeout: `The "<tool>" tool did not respond in time. ... The page may also be loading or unresponsive, or <browser> may be waiting for the user. Try a lighter operation (e.g., "get_page_text" instead of a screenshot) once. ...`
+
+## MCP metadata (Claude Code 2.1.351)
+
+`tools/list` entries carry `_meta["anthropic/maxResultSizeChars"]` on `read_page` and `get_page_text` (500000, the ceiling Claude Code honours) and on `javascript_tool` (100000; the output itself stops at 60000), so that large results are kept inline up to what each tool can return. `annotations: { title, readOnlyHint: true }` marks `read_page`, `get_page_text`, `find`, `list_downloads` and `list_connected_browsers`; Claude Code may run these in parallel with other read-only calls, which is safe because the extension handles the calls of a session one at a time. Tools that change page, capture or log state carry no hint.
 
 ## Firefox additions (not in Chrome, additive only)
 
@@ -100,6 +109,7 @@ Chrome's own text always comes first; additions are appended so a model used to 
 | tabs_context_mcp `createIfEmpty`, tabs_create_mcp | deliberate difference: the tab opens in the background of the user's current window, not in a new window; tabs the user never opened close when Claude Code ends the session |
 | JSON documents in session tabs | served as plain text, so Firefox shows the raw JSON like Chrome does (its built-in JSON viewer is a privileged page that no extension can read); the user's own tabs keep the viewer |
 | navigate to a `data:` URL | refused with an explanation: Firefox does not let extensions open `data:` URLs in a tab |
+| request_user_tab, how the user answers | Chrome shows an in-page pill. Firefox never puts an answer control into a page (a page could imitate or click it): the toolbar popup (opened with `browserAction.openPopup()`, else a notification that opens it) or the toolbar button's right-click menu answers. The menu offers `Let Claude use this tab` and `Stop sharing this tab`; both stay visible (Chrome hides the one that does not apply). A tab offered from the menu with no request open is held for 5 minutes, then dropped, or dropped when the tab's page changes (Chrome: when its origin changes); it goes to the next request without a question only while one Claude session exists, else the user is asked. "Share tab" is enabled 0.8 s after the question appears (the popup can open by itself). Sharing also ends when the user moves the shared tab to another site themselves. Not mirrored: Chrome's end of sharing when a shared tab goes back to a page the user visited before sharing it. A shared tab stays in its own tab group, is never closed at session end, and loses its frame, cursor and hooks when sharing ends. `request_user_tab` cannot run inside `browser_batch` and has its own 115 s deadline. |
 | list_downloads | `Found N downloads:\n\n1. <path>\n   state: complete\n   size: N bytes\n   from: <url without query>` |
 
 gif_creator result texts (Chrome's exact wording not found in transcripts, ours):

@@ -18,12 +18,14 @@ the same as Claude in Chrome (`mcp__claude-in-chrome__*`), so everything you kno
 
 ## Start and finish
 
-1. Load the tools you need in one ToolSearch call, for example
+1. If the tools are deferred, load the ones you need in one ToolSearch call, for example
    `select:mcp__plugin_firefox-browser_firefox__tabs_context_mcp,mcp__plugin_firefox-browser_firefox__navigate,mcp__plugin_firefox-browser_firefox__computer,mcp__plugin_firefox-browser_firefox__read_page,mcp__plugin_firefox-browser_firefox__find,mcp__plugin_firefox-browser_firefox__tabs_close_mcp`
-   (add form_input, read_console_messages, read_network_requests, gif_creator, file_upload as needed).
+   (add form_input, read_console_messages, read_network_requests, gif_creator, file_upload, request_user_tab as needed).
+   In Code Mode there is no ToolSearch: call the tools from a script.
 2. `tabs_context_mcp` with `createIfEmpty: true` (or `navigate` without tabId): Claude works in a
    background tab of the user's Firefox window, in the orange "Claude" tab group; the user stays on their own
-   tab and their tabs are never touched.
+   tab and their tabs are never touched. A sub-agent shares the session's tabs: it creates its own tab with
+   `tabs_create_mcp` and passes that tabId.
 3. Prefer `browser_batch` for any two or more predictable steps.
 4. Close every tab you opened with `tabs_close_mcp` before finishing, unless the user wants to see it.
    When this Claude Code session ends, Firefox also closes the Claude tabs the user never opened; tabs the
@@ -35,6 +37,13 @@ the same as Claude in Chrome (`mcp__claude-in-chrome__*`), so everything you kno
 - `find` or `read_page` (`filter: "interactive"`, `grep`) give refs; click refs rather than guessing coordinates.
 - Clicks, typing and keys report what changed ("New on the page", dialogs, navigation): take a screenshot
   only when you need to see the layout.
+- The user refers to a tab they already have open: call `request_user_tab` (optional `hint`: a word or two they
+  used). The user answers in the Claude for Firefox toolbar button, never in the page. If no tab is shared, say so
+  and do not ask again unless they ask. Never close that tab or navigate it away unless the user asks; sharing ends
+  when the session ends, on Stop or Pause, or when the user stops sharing it (right-click menu of the toolbar button).
+- `read_console_messages`: always pass `pattern`; console output is verbose.
+- Stop and ask the user after 2-3 failed attempts at the same step, a page that does not load, or no answer from
+  Firefox. Do not keep retrying or wander to unrelated pages.
 - Dialogs never block: they are dismissed unless the action sets `dialog: "accept"` (and `dialog_text`).
 - A result that says the page needs the user (login, CAPTCHA, payment): stop and ask the user to do that
   step in the highlighted Claude window. Never type passwords, codes or card numbers.
