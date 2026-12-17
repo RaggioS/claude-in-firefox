@@ -2,6 +2,7 @@
   "name": "claude-in-firefox",
   "version": "0.4.0",
   "private": true,
+  "license": "MIT",
   "description": "Claude in Chrome, for Firefox: extension + native host + MCP server for Claude Code",
   "type": "module",
   "bin": {

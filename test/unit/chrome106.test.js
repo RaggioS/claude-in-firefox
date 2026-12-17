@@ -128,7 +128,7 @@ test('keys: aliases of 0.2.0 still work', () => {
 });
 
 test('labels: group title and project name', () => {
-  assert.equal(CifLabels.groupTitle('zancle-stay'), 'Claude · zancle-stay');
+  assert.equal(CifLabels.groupTitle('my-project'), 'Claude · my-project');
   assert.equal(CifLabels.groupTitle(''), 'Claude');
   assert.equal(CifLabels.projectName('my\nproj\u0007x '), 'my proj x');
   assert.equal(CifLabels.projectName('x'.repeat(60)).length, 40);
